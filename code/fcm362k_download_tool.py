@@ -34,7 +34,7 @@ from serial.tools import list_ports
 from xmodem import XMODEM
 
 
-TOOL_VERSION = "2.0.18"
+TOOL_VERSION = "2.0.19"
 DEFAULT_RECV_LOG_LIMIT_BYTES = 5 * 1024 * 1024
 
 
