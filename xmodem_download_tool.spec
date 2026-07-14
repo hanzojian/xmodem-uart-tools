@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['code\\fcm362k_download_tool.py'],
+    ['code\\xmodem_download_tool.py'],
     pathex=[],
     binaries=[],
     datas=[('assets\\app_second.ico', 'assets'), ('assets\\app_fixed.ico', 'assets'), ('assets\\app.ico', 'assets')],
@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='FCM362K_Download_Tool',
+    name='xmodem_download_tool',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -38,3 +38,4 @@ exe = EXE(
     version='version_info.txt',
     icon=['assets\\app_second.ico'],
 )
+

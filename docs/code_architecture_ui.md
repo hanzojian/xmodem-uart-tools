@@ -1,4 +1,4 @@
-# FCM362K Download Tool 工程代码详解
+# XMODEM Download Tool 工程代码详解
 
 ## 1. 工程定位与目标
 
@@ -9,16 +9,16 @@
 - 支持进入 BOOT、自动握手、烧录后启动应用
 - 以单文件 EXE 方式分发，降低最终用户部署成本
 
-当前主代码集中在 code/fcm362k_download_tool.py，一个文件内完成 UI、串口控制、线程调度与烧录流程。
+当前主代码集中在 code/xmodem_download_tool.py，一个文件内完成 UI、串口控制、线程调度与烧录流程。
 
 ## 2. 工程结构
 
-- code/fcm362k_download_tool.py: 主程序，包含 GUI 与业务逻辑
+- code/xmodem_download_tool.py: 主程序，包含 GUI 与业务逻辑
 - build_exe.bat: Windows 一键打包脚本
 - requirements.txt: Python 依赖
 - assets/app.ico: 程序图标
 - version_info.txt: Windows 版本资源
-- dist/FCM362K_Download_Tool.exe: 打包产物
+- dist/xmodem_download_tool.exe: 打包产物
 
 ## 3. 依赖与职责
 
@@ -366,7 +366,7 @@ _run_firmware_after_burn：
 
 设计细节：
 
-- 历史文件持久化在用户目录 .fcm362k_recent_files.json
+- 历史文件持久化在用户目录 .xmodem_recent_files.json
 - 候选来源 = 最近文件 + 当前目录 bin 文件
 - 去重、按修改时间排序、最多 20 条
 
@@ -421,3 +421,4 @@ build_exe.bat 执行步骤：
 ---
 
 本说明基于当前版本源码整理，可作为后续重构、交接与二次开发文档。
+

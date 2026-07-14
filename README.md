@@ -1,6 +1,6 @@
-# FCM362K Download Tool
+# XMODEM Download Tool
 
-FCM362K 串口调试与 XMODEM 烧录工具（PySide6 GUI）。
+XMODEM 串口调试与 XMODEM 烧录工具（PySide6 GUI）。
 
 ## 功能概览
 
@@ -22,7 +22,7 @@ FCM362K 串口调试与 XMODEM 烧录工具（PySide6 GUI）。
 
 ```powershell
 py -m pip install -r requirements.txt
-py code\fcm362k_download_tool.py
+py code\xmodem_download_tool.py
 ```
 
 ## 打包 EXE
@@ -35,7 +35,7 @@ build_exe.bat
 
 默认输出：
 
-- `dist/FCM362K_Download_Tool.exe`
+- `dist/xmodem_download_tool.exe`
 
 ## 日志保存策略
 
@@ -50,7 +50,7 @@ build_exe.bat
 
 ## 目录结构
 
-- [code/fcm362k_download_tool.py](code/fcm362k_download_tool.py): 主程序
+- [code/xmodem_download_tool.py](code/xmodem_download_tool.py): 主程序
 - [CHANGELIST.md](CHANGELIST.md): 版本与改动记录
 - [build_exe.bat](build_exe.bat): 一键打包脚本
 - [version_info.txt](version_info.txt): Windows 版本资源
@@ -60,3 +60,4 @@ build_exe.bat
 
 - 修改记录请同步更新 [CHANGELIST.md](CHANGELIST.md)
 - 当前仓库默认忽略 `build/`、`dist/`、`.venv/` 等非源码产物
+

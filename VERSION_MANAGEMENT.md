@@ -6,7 +6,7 @@
 
 ### 步骤 1: 修改版本号
 
-编辑 `code/fcm362k_download_tool.py`，找到第 36 行：
+编辑 `code/xmodem_download_tool.py`，找到第 36 行：
 
 ```python
 TOOL_VERSION = "2.0.1"  # 修改这里的版本号
@@ -50,12 +50,12 @@ TOOL_VERSION = "2.0.1"  # 修改这里的版本号
 .\build_exe.bat
 ```
 
-打包完成后，输出文件位置：`dist\FCM362K_Download_Tool.exe`
+打包完成后，输出文件位置：`dist\xmodem_download_tool.exe`
 
 **查看输出文件大小：**
 
 ```powershell
-dir dist\FCM362K_Download_Tool.exe
+dir dist\xmodem_download_tool.exe
 ```
 
 ### 步骤 4: 提交版本控制
@@ -65,7 +65,7 @@ dir dist\FCM362K_Download_Tool.exe
 git status
 
 # 添加修改
-git add code/fcm362k_download_tool.py CHANGELIST.md
+git add code/xmodem_download_tool.py CHANGELIST.md
 
 # 提交版本
 git commit -m "v2.0.2: 添加新功能说明"
@@ -177,7 +177,7 @@ git reset --hard HEAD~1
 ### 🔧 代码改动
 | 文件 | 改动 |
 |------|------|
-| `code/fcm362k_download_tool.py` | 说明改动 |
+| `code/xmodem_download_tool.py` | 说明改动 |
 | `build_exe.bat` | 说明改动（可选） |
 
 ### 📦 构建输出
@@ -197,10 +197,10 @@ git reset --hard HEAD~1
 
 在提交新版本前，请检查：
 
-- [ ] 修改了 `code/fcm362k_download_tool.py` 中的 `TOOL_VERSION`
+- [ ] 修改了 `code/xmodem_download_tool.py` 中的 `TOOL_VERSION`
 - [ ] 在 CHANGELIST.md 中添加了新版本记录
 - [ ] 运行了 `.\build_exe.bat` 并成功生成 exe
-- [ ] 通过 `dir dist\FCM362K_Download_Tool.exe` 验证了输出文件
+- [ ] 通过 `dir dist\xmodem_download_tool.exe` 验证了输出文件
 - [ ] 使用 `get_errors` 检查了代码中的错误
 - [ ] 在 CHANGELIST.md 中记录了 exe 文件大小和构建时间
 - [ ] 执行了 `git commit` 并使用版本号作为消息
@@ -215,7 +215,7 @@ git reset --hard HEAD~1
 A: 
 1. 检查是否有进程仍在运行 exe 文件：
    ```powershell
-   Get-Process | Where-Object {$_.ProcessName -like "*FCM362K*"}
+   Get-Process | Where-Object {$_.ProcessName -like "*XMODEM*"}
    ```
 
 2. 清理旧的构建文件：
@@ -260,7 +260,7 @@ git diff v2.0.0 v2.0.1
 git diff v2.0.1
 
 # 查看特定文件的修改历史
-git log -p code/fcm362k_download_tool.py
+git log -p code/xmodem_download_tool.py
 ```
 
 ---
@@ -268,7 +268,8 @@ git log -p code/fcm362k_download_tool.py
 ## 📚 相关文件
 
 - **CHANGELIST.md** - 完整修改历史记录
-- **code/fcm362k_download_tool.py** - 主程序文件，包含版本号
+- **code/xmodem_download_tool.py** - 主程序文件，包含版本号
 - **build_exe.bat** - exe 构建脚本
 - **requirements.txt** - Python 依赖清单
+
 

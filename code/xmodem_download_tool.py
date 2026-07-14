@@ -34,7 +34,7 @@ from serial.tools import list_ports
 from xmodem import XMODEM
 
 
-TOOL_VERSION = "2.0.19"
+TOOL_VERSION = "2.0.20"
 DEFAULT_RECV_LOG_LIMIT_BYTES = 5 * 1024 * 1024
 
 
@@ -125,7 +125,7 @@ class DownloadToolGUI(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"FCM362K 烧录工具 v{TOOL_VERSION}")
+        self.setWindowTitle(f"XMODEM 烧录工具 v{TOOL_VERSION}")
         self.resize(1080, 760)
         self._set_window_icon()
 
@@ -703,7 +703,7 @@ class DownloadToolGUI(QMainWindow):
             QMessageBox.information(self, "提示", "当前没有可保存的日志")
             return
 
-        default_name = f"fcm362k_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        default_name = f"xmodem_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
         path, _ = QFileDialog.getSaveFileName(self, "保存日志", default_name, "Text Files (*.txt);;All Files (*.*)")
         if not path:
             return
@@ -763,7 +763,7 @@ class DownloadToolGUI(QMainWindow):
             self._stop_realtime_log_file(emit_notice=True)
 
     def _start_realtime_log_file(self):
-        default_name = f"fcm362k_realtime_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        default_name = f"xmodem_realtime_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
         initial = self._realtime_log_path if self._realtime_log_path else default_name
         path, _ = QFileDialog.getSaveFileName(self, "实时日志输出文件", initial, "Text Files (*.txt);;All Files (*.*)")
         if not path:
@@ -1408,7 +1408,7 @@ class DownloadToolGUI(QMainWindow):
         self._save_recent_files()
 
     def _recent_file_store_path(self):
-        return os.path.join(os.path.expanduser("~"), ".fcm362k_recent_files.json")
+        return os.path.join(os.path.expanduser("~"), ".xmodem_recent_files.json")
 
     def _load_recent_files(self):
         path = self._recent_file_store_path()
@@ -1432,7 +1432,7 @@ class DownloadToolGUI(QMainWindow):
             pass
 
     def _deleted_preview_store_path(self):
-        return os.path.join(os.path.expanduser("~"), ".fcm362k_deleted_preview_files.json")
+        return os.path.join(os.path.expanduser("~"), ".xmodem_deleted_preview_files.json")
 
     def _load_deleted_preview_files(self):
         path = self._deleted_preview_store_path()
@@ -1454,7 +1454,7 @@ class DownloadToolGUI(QMainWindow):
             pass
 
     def _recent_commands_store_path(self):
-        return os.path.join(os.path.expanduser("~"), ".fcm362k_recent_commands.json")
+        return os.path.join(os.path.expanduser("~"), ".xmodem_recent_commands.json")
 
     def _load_recent_commands(self):
         path = self._recent_commands_store_path()
@@ -1945,7 +1945,7 @@ def main():
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FCM362K.DownloadTool")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("XMODEM.DownloadTool")
         except Exception:
             pass
 
@@ -1962,3 +1962,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -17,12 +17,12 @@ VSVersionInfo(
           '080404B0',
           [
             StringStruct('CompanyName', 'Quectel'),
-            StringStruct('FileDescription', 'Quectel FCM362K Download Tool'),
+            StringStruct('FileDescription', 'Quectel XMODEM Download Tool'),
             StringStruct('FileVersion', '2.0.1.0'),
-            StringStruct('InternalName', 'FCM362K_Download_Tool'),
+            StringStruct('InternalName', 'xmodem_download_tool'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 Quectel'),
-            StringStruct('OriginalFilename', 'FCM362K_Download_Tool.exe'),
-            StringStruct('ProductName', 'Quectel FCM362K Download Tool'),
+            StringStruct('OriginalFilename', 'xmodem_download_tool.exe'),
+            StringStruct('ProductName', 'Quectel XMODEM Download Tool'),
             StringStruct('ProductVersion', '2.0.1.0')
           ]
         )
@@ -31,3 +31,4 @@ VSVersionInfo(
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]
 )
+

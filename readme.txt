@@ -1,4 +1,4 @@
-【工具】FCM362K 串口调试与 XMODEM 烧录工具
+【工具】XMODEM 串口调试与 XMODEM 烧录工具
 【版本】v2.0.0
 【适用系统】Windows
 
@@ -18,7 +18,7 @@
 
 3. 启动工具：
 
-	py code\fcm362k_download_tool.py
+	py code\xmodem_download_tool.py
 
 三、打包为 EXE（推荐）
 项目已提供一键打包脚本 [build_exe.bat](build_exe.bat)。
@@ -30,11 +30,11 @@
 
 2. 打包成功后，生成文件：
 
-	dist\FCM362K_Download_Tool.exe
+	dist\xmodem_download_tool.exe
 
 3. 分发给最终用户时：
 
-	只需要把 dist\FCM362K_Download_Tool.exe 发给对方即可。
+	只需要把 dist\xmodem_download_tool.exe 发给对方即可。
 	对方不需要安装 Python，也不需要执行 pip install 或 build_exe.bat。
 	当前仅输出单文件 EXE，不再提供 onedir 目录版本。
 

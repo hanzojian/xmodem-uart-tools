@@ -1,13 +1,40 @@
-# FCM362K 烧录工具 - 修改记录 (CHANGELIST)
+# XMODEM 烧录工具 - 修改记录 (CHANGELIST)
 
 > 📌 **版本管理说明**
-> - 每次修改前更新版本号: `code/fcm362k_download_tool.py` 中的 `TOOL_VERSION = "X.Y.Z"`
+> - 每次修改前更新版本号: `code/xmodem_download_tool.py` 中的 `TOOL_VERSION = "X.Y.Z"`
 > - 每次修改后在本文件顶部添加新版本记录，包括功能描述、代码改动、文件列表
 > - 版本格式：主版本(X).次版本(Y).修订版本(Z)
 >   - 主版本: 架构改变或完全重写
 >   - 次版本: 新增主要功能或重大修复
 >   - 修订版本: 小修复、UI 调整或性能优化
 > - 需要回退修改时，根据版本号使用 git 恢复对应版本
+
+---
+
+## v2.0.20 (2026-07-14)
+
+### 🏷️ 开源命名统一（内部代号 -> XMODEM）
+- **统一对外名称与文件命名**
+  - 主程序文件重命名为 `code/xmodem_download_tool.py`
+  - PyInstaller 规范文件重命名为 `xmodem_download_tool.spec`
+  - 打包脚本输出名统一为 `xmodem_download_tool.exe`
+- **同步修正文档与版本信息**
+  - README、版本管理文档、使用说明、版本资源中的产品名与入口路径已统一为 XMODEM
+  - 清理工程文档中旧路径与旧缓存文件名引用
+- **仓库清理（开源友好）**
+  - 将 `build/`、`dist/` 构建产物从版本控制中移除，避免提交二进制与中间文件
+
+### 📝 本次改动文件
+- `code/xmodem_download_tool.py`
+- `xmodem_download_tool.spec`
+- `build_exe.bat`
+- `version_info.txt`
+- `readme.txt`
+- `README.md`
+- `VERSION_MANAGEMENT.md`
+- `docs/使用文档.md`
+- `docs/code_architecture_ui.md`
+- `CHANGELIST.md`
 
 ---
 
@@ -43,7 +70,7 @@
   - 停止实时落盘后文件句柄是否及时释放
 
 ### 📝 本次改动文件
-- `code/fcm362k_download_tool.py`
+- `code/xmodem_download_tool.py`
   - 保留双按钮并更新文案：`保存缓冲日志(5MB)`、`保存到文件(实时追加)`
   - 实时追加按钮状态联动：开启后显示 `停止保存到文件`
   - 修复日志刷新链路，确保实时落盘错误告警不影响接收区刷新
@@ -352,7 +379,7 @@
 ### 📝 代码改动
 | 文件 | 改动 |
 |------|------|
-| `code/fcm362k_download_tool.py` | _build_serial_panel 保存 open_btn/close_btn 引用并初始化 close_btn.setEnabled(False)；_build_burn_panel 保存 start_btn/stop_btn 引用并设置样式；_set_status_color 完全重写支持大字体样式；open_serial/close_serial 切换按钮状态；start_burn/stop_burn 切换按钮状态；新增 _on_burn_finished 槽函数；窗口标题改为"FCM362K 烧录工具" |
+| `code/xmodem_download_tool.py` | _build_serial_panel 保存 open_btn/close_btn 引用并初始化 close_btn.setEnabled(False)；_build_burn_panel 保存 start_btn/stop_btn 引用并设置样式；_set_status_color 完全重写支持大字体样式；open_serial/close_serial 切换按钮状态；start_burn/stop_burn 切换按钮状态；新增 _on_burn_finished 槽函数；窗口标题改为"XMODEM 烧录工具" |
 
 ### 📦 构建输出
 - **exe 文件大小**: 45.8 MB (45,845,620 bytes)
@@ -382,7 +409,7 @@
 ### 📝 代码改动
 | 文件 | 改动 |
 |------|------|
-| `code/fcm362k_download_tool.py` | 新增 QListWidget 导入；新增 _search_extra_selections/_search_result_header/search_results_list；完整重写 search_keyword()/_jump_to_search_index()/search_prev()/search_next()/clear_search_highlight()；新增 _jump_to_result_item()；重写 _build_monitor_panel 搜索区；修复 clear_recv() 同步清除搜索状态 |
+| `code/xmodem_download_tool.py` | 新增 QListWidget 导入；新增 _search_extra_selections/_search_result_header/search_results_list；完整重写 search_keyword()/_jump_to_search_index()/search_prev()/search_next()/clear_search_highlight()；新增 _jump_to_result_item()；重写 _build_monitor_panel 搜索区；修复 clear_recv() 同步清除搜索状态 |
 
 ### 📦 构建输出
 - **exe 文件大小**: 45.8 MB (45,846,384 bytes)
@@ -405,7 +432,7 @@
 ### 📝 代码改动
 | 文件 | 改动 |
 |------|------|
-| `code/fcm362k_download_tool.py` | 搜索 UI 从 QLineEdit 换为可编辑 QComboBox；新增上一个/下一个按钮；重写 search_keyword()；新增 _jump_to_search_index()、search_next()、search_prev()；修复大小写搜索 flag 逻辑；新增 _search_cursors/_search_prev_index 状态变量 |
+| `code/xmodem_download_tool.py` | 搜索 UI 从 QLineEdit 换为可编辑 QComboBox；新增上一个/下一个按钮；重写 search_keyword()；新增 _jump_to_search_index()、search_next()、search_prev()；修复大小写搜索 flag 逻辑；新增 _search_cursors/_search_prev_index 状态变量 |
 
 ### 📦 构建输出
 - **exe 文件大小**: 45.8 MB (45,843,538 bytes)
@@ -436,7 +463,7 @@
 ### 📝 代码改动
 | 文件 | 改动 |
 |------|------|
-| `code/fcm362k_download_tool.py` | 导入 QTextDocument/QTextCharFormat；UI 增加搜索控件；新增 search_keyword() 和 clear_search_highlight() 方法；初始化 _search_index 和 _search_current_keyword 变量 |
+| `code/xmodem_download_tool.py` | 导入 QTextDocument/QTextCharFormat；UI 增加搜索控件；新增 search_keyword() 和 clear_search_highlight() 方法；初始化 _search_index 和 _search_current_keyword 变量 |
 
 ### 📦 构建输出
 - **exe 文件大小**: 45.8 MB (45,842,977 bytes)
@@ -483,7 +510,7 @@
 ### 📝 代码改动
 | 文件 | 改动 |
 |------|------|
-| `code/fcm362k_download_tool.py` | 新增 progress_signal (Qt Signal)；实现 `_pause_reader()` / `_resume_reader_if_needed()`；优化 `_wait_for_xmodem_ready()` 握手状态机；修复 `_x_getc()` / `_x_putc()` 回调；新增 `_apply_progress()` 槽函数；调整手动复位判断条件 |
+| `code/xmodem_download_tool.py` | 新增 progress_signal (Qt Signal)；实现 `_pause_reader()` / `_resume_reader_if_needed()`；优化 `_wait_for_xmodem_ready()` 握手状态机；修复 `_x_getc()` / `_x_putc()` 回调；新增 `_apply_progress()` 槽函数；调整手动复位判断条件 |
 | `build_exe.bat` | 简化为单文件 --onefile 打包模式 |
 
 ### 📦 构建输出
@@ -526,7 +553,7 @@ pyinstaller>=6.10.0  # 可执行文件打包
 - 添加 `_disconnect_handled` 防重入标志，避免断连场景重复触发关闭流程。
 
 ### Affected Files
-- code/fcm362k_download_tool.py
+- code/xmodem_download_tool.py
 
 ## 2026-06-16
 
@@ -538,4 +565,5 @@ pyinstaller>=6.10.0  # 可执行文件打包
 - 新增 `clear_serial_counts` 处理函数，重置计数并输出提示日志。
 
 ### Affected Files
-- code/fcm362k_download_tool.py
+- code/xmodem_download_tool.py
+
