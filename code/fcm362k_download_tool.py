@@ -34,14 +34,40 @@ from serial.tools import list_ports
 from xmodem import XMODEM
 
 
-TOOL_VERSION = "2.0.12"
+TOOL_VERSION = "2.0.18"
 DEFAULT_RECV_LOG_LIMIT_BYTES = 5 * 1024 * 1024
 
 
 def _resolve_icon_path():
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    icon_path = os.path.join(base_dir, "assets", "app.ico")
-    return icon_path if os.path.isfile(icon_path) else ""
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else base_dir
+    candidates = [
+        os.path.join(base_dir, "assets", "app_second.ico"),
+        os.path.join(exe_dir, "assets", "app_second.ico"),
+        os.path.join(base_dir, "assets", "app_fixed.ico"),
+        os.path.join(base_dir, "assets", "app.ico"),
+        os.path.join(exe_dir, "assets", "app_fixed.ico"),
+        os.path.join(exe_dir, "assets", "app.ico"),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def _resolve_app_icon():
+    icon_path = _resolve_icon_path()
+    if icon_path:
+        icon = QIcon(icon_path)
+        if not icon.isNull():
+            return icon
+
+    if os.name == "nt":
+        exe_icon = QIcon(sys.executable)
+        if not exe_icon.isNull():
+            return exe_icon
+
+    return QIcon()
 
 
 def _apply_light_theme(app):
@@ -86,9 +112,10 @@ class ReceiveLogTextEdit(QTextEdit):
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.Copy):
-            self._copy_all_from_provider()
-            event.accept()
-            return
+            if self._is_select_all():
+                self._copy_all_from_provider()
+                event.accept()
+                return
         super().keyPressEvent(event)
 
 
@@ -142,6 +169,11 @@ class DownloadToolGUI(QMainWindow):
         self._queued_log_bytes = 0
         self._full_log_parts = deque()
         self._full_log_bytes = 0
+        self._realtime_log_enabled = False
+        self._realtime_log_path = ""
+        self._realtime_log_fp = None
+        self._realtime_log_lock = threading.Lock()
+        self._realtime_log_error = ""
 
         self._build_ui()
         self._load_recent_files()
@@ -156,9 +188,9 @@ class DownloadToolGUI(QMainWindow):
         self.flush_timer.start(100)
 
     def _set_window_icon(self):
-        icon_path = _resolve_icon_path()
-        if icon_path:
-            self.setWindowIcon(QIcon(icon_path))
+        icon = _resolve_app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
 
     def _move_to_primary_screen_center(self):
         screen = QApplication.primaryScreen()
@@ -325,7 +357,12 @@ class DownloadToolGUI(QMainWindow):
         clear_inline_cnt_btn = QPushButton("清空计数")
         clear_inline_cnt_btn.setFixedHeight(22)
         clear_inline_cnt_btn.clicked.connect(self.clear_serial_counts)
-        save_btn = QPushButton("保存日志")
+        self.realtime_save_btn = QPushButton("保存到文件(实时追加)")
+        self.realtime_save_btn.setCheckable(True)
+        self.realtime_save_btn.toggled.connect(self.toggle_realtime_log_file)
+        save_btn = QPushButton("保存缓冲日志(5MB)")
+        save_btn.setToolTip("导出当前接收缓冲区日志，缓冲区上限为 5MB")
+        self.realtime_save_btn.setToolTip("开启后日志会持续追加写入文件，适合大数据压测")
         clear_recv_btn = QPushButton("清除")
         save_btn.clicked.connect(self.save_recv_log)
         clear_recv_btn.clicked.connect(self.clear_recv)
@@ -335,6 +372,7 @@ class DownloadToolGUI(QMainWindow):
         recv_ctrl.addWidget(self.inline_count_label)
         recv_ctrl.addWidget(clear_inline_cnt_btn)
         recv_ctrl.addStretch(1)
+        recv_ctrl.addWidget(self.realtime_save_btn)
         recv_ctrl.addWidget(save_btn)
         recv_ctrl.addWidget(clear_recv_btn)
         recv_layout.addLayout(recv_ctrl)
@@ -399,9 +437,9 @@ class DownloadToolGUI(QMainWindow):
         self.recv_text = ReceiveLogTextEdit(self._get_full_log_text)
         self.recv_text.setReadOnly(True)
         self.copy_shortcut = QShortcut(QKeySequence.Copy, self.recv_text)
-        self.copy_shortcut.activated.connect(self.copy_all_recv_log)
+        self.copy_shortcut.activated.connect(self.recv_text.copy)
         self.copy_insert_shortcut = QShortcut(QKeySequence("Ctrl+Insert"), self.recv_text)
-        self.copy_insert_shortcut.activated.connect(self.copy_all_recv_log)
+        self.copy_insert_shortcut.activated.connect(self.recv_text.copy)
         recv_layout.addWidget(self.recv_text, 1)
 
         layout.addWidget(recv_group, stretch=1)
@@ -593,6 +631,7 @@ class DownloadToolGUI(QMainWindow):
             return
 
         msg = str(message)
+        self._append_realtime_log(self._sanitize_log_text(msg))
         msg_size = self._text_size_bytes(msg)
 
         with self._state_lock:
@@ -607,6 +646,18 @@ class DownloadToolGUI(QMainWindow):
             self._queued_log_bytes += msg_size
 
     def _flush_log_queue(self):
+        with self._realtime_log_lock:
+            realtime_error = self._realtime_log_error
+            self._realtime_log_error = ""
+
+        if realtime_error:
+            if hasattr(self, "realtime_save_btn"):
+                self.realtime_save_btn.blockSignals(True)
+                self.realtime_save_btn.setChecked(False)
+                self.realtime_save_btn.setText("保存到文件(实时追加)")
+                self.realtime_save_btn.blockSignals(False)
+            self.log(f"[WARN] 实时落盘写入失败，已自动停止: {realtime_error}\n")
+
         with self._state_lock:
             recv_delta = self._recv_count_pending
             self._recv_count_pending = 0
@@ -660,9 +711,93 @@ class DownloadToolGUI(QMainWindow):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
-            self.log(f"[INFO] 日志已保存: {path}\n")
+            self.log(f"[INFO] 已保存缓冲区日志(<=5MB): {path}\n")
         except Exception as exc:
             QMessageBox.critical(self, "保存失败", str(exc))
+
+    def _append_realtime_log(self, text):
+        if not text:
+            return
+
+        with self._realtime_log_lock:
+            if not self._realtime_log_enabled or not self._realtime_log_fp:
+                return
+
+            try:
+                self._realtime_log_fp.write(text)
+            except Exception as exc:
+                try:
+                    self._realtime_log_fp.close()
+                except Exception:
+                    pass
+                self._realtime_log_fp = None
+                self._realtime_log_enabled = False
+                self._realtime_log_error = str(exc)
+
+    def _stop_realtime_log_file(self, emit_notice=True):
+        with self._realtime_log_lock:
+            old_path = self._realtime_log_path
+            fp = self._realtime_log_fp
+            self._realtime_log_fp = None
+            self._realtime_log_enabled = False
+
+        if fp:
+            try:
+                fp.close()
+            except Exception:
+                pass
+
+        if hasattr(self, "realtime_save_btn"):
+            self.realtime_save_btn.blockSignals(True)
+            self.realtime_save_btn.setChecked(False)
+            self.realtime_save_btn.setText("保存到文件(实时追加)")
+            self.realtime_save_btn.blockSignals(False)
+
+        if emit_notice and old_path:
+            self.log(f"[INFO] 已停止实时落盘: {old_path}\n")
+
+    def toggle_realtime_log_file(self, checked):
+        if checked:
+            self._start_realtime_log_file()
+        else:
+            self._stop_realtime_log_file(emit_notice=True)
+
+    def _start_realtime_log_file(self):
+        default_name = f"fcm362k_realtime_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        initial = self._realtime_log_path if self._realtime_log_path else default_name
+        path, _ = QFileDialog.getSaveFileName(self, "实时日志输出文件", initial, "Text Files (*.txt);;All Files (*.*)")
+        if not path:
+            if hasattr(self, "realtime_save_btn"):
+                self.realtime_save_btn.blockSignals(True)
+                self.realtime_save_btn.setChecked(False)
+                self.realtime_save_btn.blockSignals(False)
+            return
+
+        try:
+            fp = open(path, "a", encoding="utf-8", buffering=1)
+        except Exception as exc:
+            QMessageBox.critical(self, "开启失败", f"实时落盘文件无法打开: {exc}")
+            if hasattr(self, "realtime_save_btn"):
+                self.realtime_save_btn.blockSignals(True)
+                self.realtime_save_btn.setChecked(False)
+                self.realtime_save_btn.blockSignals(False)
+            return
+
+        with self._realtime_log_lock:
+            old_fp = self._realtime_log_fp
+            self._realtime_log_fp = fp
+            self._realtime_log_path = path
+            self._realtime_log_enabled = True
+            self._realtime_log_error = ""
+
+        if old_fp:
+            try:
+                old_fp.close()
+            except Exception:
+                pass
+        if hasattr(self, "realtime_save_btn"):
+            self.realtime_save_btn.setText("停止保存到文件")
+        self.log(f"[INFO] 已开启实时落盘: {path}\n")
 
     def copy_all_recv_log(self):
         content = self._get_full_log_text()
@@ -732,6 +867,17 @@ class DownloadToolGUI(QMainWindow):
             return self._port_map[text]
         return text.split(" - ")[0] if text else ""
 
+    def _apply_dtr_rts_safe_on_open(self):
+        if not self.ser or not self.ser.is_open:
+            return
+
+        try:
+            self.ser.setDTR(False)
+            self.ser.setRTS(False)
+            self.log("[INFO] 已应用控制线安全态: DTR=0 RTS=0\n")
+        except Exception as exc:
+            self.log(f"[WARN] 应用控制线安全态失败: {exc}\n")
+
     def open_serial(self):
         if self.ser and self.ser.is_open:
             return
@@ -772,6 +918,7 @@ class DownloadToolGUI(QMainWindow):
         self.open_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
         self.log(f"[INFO] 串口已打开: {port}\n")
+        self._apply_dtr_rts_safe_on_open()
         self._start_reader()
 
     def close_serial(self):
@@ -917,6 +1064,7 @@ class DownloadToolGUI(QMainWindow):
                 if self.ser and not self._disconnect_handled:
                     self._handle_serial_disconnect("串口连接已断开")
                 break
+
             if self.burn_active.is_set():
                 time.sleep(0.05)
                 continue
@@ -1786,9 +1934,9 @@ class DownloadToolGUI(QMainWindow):
 
     def _on_close(self):
         self.auto_send_timer.stop()
+        self._stop_realtime_log_file(emit_notice=False)
         self.stop_burn()
         self.close_serial()
-        print("closed")
 
 
 
@@ -1803,14 +1951,14 @@ def main():
 
     app = QApplication(sys.argv)
     _apply_light_theme(app)
-    icon_path = _resolve_icon_path()
-    if icon_path:
-        app.setWindowIcon(QIcon(icon_path))
+    icon = _resolve_app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     win = DownloadToolGUI()
     win.detect_ports()
     win.show()
     sys.exit(app.exec())
 
-111
+
 if __name__ == "__main__":
     main()

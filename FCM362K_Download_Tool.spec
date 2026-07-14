@@ -5,7 +5,7 @@ a = Analysis(
     ['code\\fcm362k_download_tool.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets\\app.ico', 'assets')],
+    datas=[('assets\\app_second.ico', 'assets'), ('assets\\app_fixed.ico', 'assets'), ('assets\\app.ico', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -36,5 +36,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version='version_info.txt',
-    icon=['assets\\app.ico'],
+    icon=['assets\\app_second.ico'],
 )

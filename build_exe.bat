@@ -16,7 +16,7 @@ if exist dist rmdir /s /q dist
 if exist FCM362K_Download_Tool.spec del /f /q FCM362K_Download_Tool.spec
 if exist FCM362K_Download_Tool_Dir.spec del /f /q FCM362K_Download_Tool_Dir.spec
 
-py -m PyInstaller --noconfirm --clean --windowed --onefile --icon assets\app.ico --add-data "assets\app.ico;assets" --name FCM362K_Download_Tool --version-file version_info.txt code\fcm362k_download_tool.py
+py -m PyInstaller --noconfirm --clean --windowed --onefile --icon assets\app_second.ico --add-data "assets\app_second.ico;assets" --add-data "assets\app_fixed.ico;assets" --add-data "assets\app.ico;assets" --name FCM362K_Download_Tool --version-file version_info.txt code\fcm362k_download_tool.py
 if errorlevel 1 goto :error
 
 echo [4/4] Build completed.
