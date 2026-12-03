@@ -1,0 +1,49 @@
+// Windows 可执行文件图标：资源管理器/任务栏显示的就是这个。
+// 运行时窗口与标题栏图标走 qrc 里的 icon/icon.ico（见 MainWindow::setWindowIcon）。
+IDI_APP_ICON ICON DISCARDABLE "../assets/app.ico"
+
+// 应用程序清单：1 是 RT_MANIFEST 资源 ID（进程级清单必须是 1），24 是 RT_MANIFEST 类型。
+// python 版由 PyInstaller 自动嵌入等价清单，这行保证两个实现打包后结构一致。
+1 24 "app.manifest"
+
+// 版本信息会被写进 PE 的资源段，右键「属性 → 详细信息」和 SmartScreen/企业白名单都读这里。
+// 版本号必须与 CMakeLists.txt 的 project(... VERSION x.y.z) 一致；
+// 这里不跟着自动生成，改版本时两处一起改（release.ps1 也只读 CMakeLists）。
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    0,2,21,0
+ PRODUCTVERSION 0,2,21,0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0x0804 = 简体中文，0x04B0 = Unicode；两种都写一份，避免旧工具显示空白
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription",  "串口调试工具 (C++/Qt)"
+            VALUE "FileVersion",      "0.2.21.0"
+            VALUE "InternalName",     "uart-tool-cpp"
+            VALUE "OriginalFilename", "uart-tool-cpp.exe"
+            VALUE "ProductName",      "XMODEM UART Tools"
+            VALUE "ProductVersion",   "0.2.21.0"
+        END
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription",  "UART Debug Tool (C++/Qt)"
+            VALUE "FileVersion",      "0.2.21.0"
+            VALUE "InternalName",     "uart-tool-cpp"
+            VALUE "OriginalFilename", "uart-tool-cpp.exe"
+            VALUE "ProductName",      "XMODEM UART Tools"
+            VALUE "ProductVersion",   "0.2.21.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200, 0x409, 1200
+    END
+END

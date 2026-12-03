@@ -1,0 +1,29 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="icon/icon.ico">../assets/app.ico</file>
+        <file alias="icons/clear.png">../assets/icons/clear.png</file>
+        <file alias="icons/save.png">../assets/icons/save.png</file>
+        <file alias="icons/auto-save.png">../assets/icons/auto-save.png</file>
+        <file alias="icons/xmodem.png">../assets/icons/xmodem.png</file>
+        <file alias="icons/pin.png">../assets/icons/pin.png</file>
+        <file alias="icons/expand.png">../assets/icons/expand.png</file>
+        <file alias="icons/terminal.png">../assets/icons/terminal.png</file>
+        <file alias="icons/timestamp.png">../assets/icons/timestamp.png</file>
+        <file alias="icons/document.png">../assets/icons/document.png</file>
+        <file alias="icons/scroll.png">../assets/icons/scroll.png</file>
+        <file alias="icons/commands.png">../assets/icons/commands.png</file>
+        <file alias="icons/search.png">../assets/icons/search.png</file>
+        <file alias="icons/search-case.png">../assets/icons/search-case.png</file>
+        <file alias="icons/search-word.png">../assets/icons/search-word.png</file>
+        <file alias="icons/search-regex.png">../assets/icons/search-regex.png</file>
+        <file alias="icons/auto-send.png">../assets/icons/auto-send.png</file>
+        <file alias="icons/crlf.png">../assets/icons/crlf.png</file>
+        <file alias="icons/search-prev.png">../assets/icons/search-prev.png</file>
+        <file alias="icons/search-next.png">../assets/icons/search-next.png</file>
+        <file alias="icons/history.png">../assets/icons/history.png</file>
+        <file alias="icons/delete.png">../assets/icons/delete.png</file>
+        <file alias="icons/row-delete.png">../assets/icons/row-delete.png</file>
+        <file alias="icons/row-add.png">../assets/icons/row-add.png</file>
+        <file alias="icons/highlight-enabled.png">../assets/icons/highlight-enabled.png</file>
+    </qresource>
+</RCC>

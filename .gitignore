@@ -1,29 +1,14 @@
-# Python cache and bytecode
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-
-# Virtual environments
+/build*/
+/dist/
+/release/
+auto-gen/
 .venv/
-venv/
-env/
-
-# Build artifacts
-build/
-dist/
-*.exe
-
-# Runtime logs and temporary files
+__pycache__/
+*.pyc
 *.log
-*.tmp
-
-# IDE / editor files
-.vscode/
-.idea/
-*.suo
 *.user
-
-# OS files
-.DS_Store
-Thumbs.db
+*.pfx
+*.p12
+*.key
+*.pem
+/examples/*_local.py
