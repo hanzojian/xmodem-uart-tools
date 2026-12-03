@@ -148,6 +148,16 @@ QString loadFontFamily(const QString &resource, const QString &preferredFamily)
     return QFontDatabase::hasFamily(preferredFamily) ? preferredFamily : QString();
 }
 
+// Easycom config/ui.py 的回退链：Hack -> SimSun -> WenYuan Serif SC。
+// Windows 上中文实际落在 SimSun（宋体），WenYuan 只是没有 SimSun 时的兜底。
+const QString cjkFallbackFamily()
+{
+    if (QFontDatabase::hasFamily(QStringLiteral("SimSun"))) {
+        return QStringLiteral("SimSun");
+    }
+    return QStringLiteral("WenYuan Serif SC");
+}
+
 const QStringList &easycomFontFamilies()
 {
     static const QStringList families = [] {
@@ -159,7 +169,18 @@ const QStringList &easycomFontFamilies()
             // Keep Han fallback consistent even on Qt paths that carry only the primary family.
             QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, wenYuan);
         }
-        return QStringList{hack, wenYuan};
+        QStringList result;
+        if (!hack.isEmpty()) {
+            result.append(hack);
+        }
+        const QString simSun = QStringLiteral("SimSun");
+        if (QFontDatabase::hasFamily(simSun)) {
+            result.append(simSun);
+        }
+        if (!wenYuan.isEmpty()) {
+            result.append(wenYuan);
+        }
+        return result;
     }();
     return families;
 }
@@ -169,8 +190,8 @@ QFont makeEasycomFont(int pointSize, bool terminal)
     const QStringList &easycom = easycomFontFamilies();
     QFont font;
     QStringList families;
-    if (!easycom.at(0).isEmpty()) {
-        families.append(easycom.at(0));
+    if (!easycom.isEmpty() && !easycom.first().isEmpty()) {
+        families.append(easycom.first());
     } else {
         font = QFontDatabase::systemFont(terminal ? QFontDatabase::FixedFont
                                                   : QFontDatabase::GeneralFont);
@@ -183,14 +204,17 @@ QFont makeEasycomFont(int pointSize, bool terminal)
 #endif
         families = font.families();
     }
-    if (!easycom.at(1).isEmpty() && !families.contains(easycom.at(1))) {
-        families.append(easycom.at(1));
+    for (int index = 1; index < easycom.size(); ++index) {
+        const QString &family = easycom.at(index);
+        if (!family.isEmpty() && !families.contains(family)) {
+            families.append(family);
+        }
     }
     if (!families.isEmpty()) {
         font.setFamilies(families);
     }
     font.setPointSize(pointSize);
-    if (!easycom.at(0).isEmpty() || terminal) {
+    if (!easycom.isEmpty() && !easycom.first().isEmpty() || terminal) {
         font.setStyleHint(QFont::Monospace);
     }
     return font;
@@ -2176,12 +2200,11 @@ void MainWindow::applyTheme()
         QWidget#windowTitleBar { background: #2d2d2d; }
         QWidget { color: #d0d0d0; }
         QLabel#windowTitleText { color: #d0d0d0; font-weight: 700; }
+        /* 对齐 Easycom title_bar.py 的 _DotButton：20x20 彩色圆点，由控件自绘，不设背景/边框 */
         QPushButton#windowMinButton, QPushButton#windowMaxButton, QPushButton#windowCloseButton {
-            min-width: 46px; max-width: 46px; min-height: 34px; max-height: 34px;
+            min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
             background: transparent; border: none; border-radius: 0; padding: 0;
         }
-        QPushButton#windowMinButton:hover, QPushButton#windowMaxButton:hover { background: #393d42; }
-        QPushButton#windowCloseButton:hover { color: #ffffff; background: #c42b1c; }
         QPushButton#windowSettingsButton, QPushButton#windowPinButton {
             min-width: 58px; max-width: 58px; min-height: 34px; max-height: 34px;
             background: transparent; border: none; border-radius: 0; padding: 0;
@@ -2377,18 +2400,14 @@ void MainWindow::updateToggleWidths()
     if (m_dtrButton == nullptr || m_rtsButton == nullptr) {
         return;
     }
-    // 对齐 python 版：DTR/RTS 按字宽 + 14，发送回显/打开串口/自动重连 共用两者之和
-    int dtrWidth = m_dtrButton->fontMetrics().horizontalAdvance(m_dtrButton->text()) + 14;
-    int rtsWidth = m_rtsButton->fontMetrics().horizontalAdvance(m_rtsButton->text()) + 14;
-    int requiredWidth = 0;
-    for (QPushButton *button : {m_openButton, m_echoCheck, m_reconnectCheck}) {
-        if (button != nullptr) {
-            requiredWidth = qMax(requiredWidth, button->fontMetrics().horizontalAdvance(button->text()) + 10);
-        }
-    }
-    const int extraWidth = qMax(0, requiredWidth - dtrWidth - 6 - rtsWidth);
-    dtrWidth += extraWidth / 2;
-    rtsWidth += extraWidth - extraWidth / 2;
+    // 对齐 Easycom serial_config_panel.py：DTR/RTS 宽度按**建面板时的系统 9pt 字体**（不是主题字体）
+    // 计算，实测 38 / 36；打开串口、发送回显、自动重连共用 DTR+RTS+6 = 80。
+    QFont basisFont;
+    basisFont.setFamily(QStringLiteral("Microsoft YaHei UI"));
+    basisFont.setPointSize(9);
+    const QFontMetrics basisMetrics(basisFont);
+    const int dtrWidth = basisMetrics.horizontalAdvance(QStringLiteral("DTR")) + 14;
+    const int rtsWidth = basisMetrics.horizontalAdvance(QStringLiteral("RTS")) + 14;
     m_dtrButton->setFixedWidth(dtrWidth);
     m_rtsButton->setFixedWidth(rtsWidth);
     const int toggleWidth = dtrWidth + 6 + rtsWidth;

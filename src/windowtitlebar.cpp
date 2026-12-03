@@ -109,10 +109,17 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
 
     QToolButton *settingsButton = nullptr;
     if (!m_compactDialog) {
+        // 对齐 Easycom title_bar.py：菜单按钮放在一个间距 2 的容器里（menuBtnRow），
+        // 标题栏本身仍是间距 4，容器之后再留 6px 到置顶按钮。
+        auto *menuHolder = new QWidget(this);
+        menuHolder->setObjectName("menuButtonRow");
+        auto *menuLayout = new QHBoxLayout(menuHolder);
+        menuLayout->setContentsMargins(0, 0, 0, 0);
+        menuLayout->setSpacing(2);
         // 设置、关于由 MainWindow 挂菜单；脚本按钮直接打开压测窗口。
         for (const QString &name : {QStringLiteral("设置"), QStringLiteral("关于"),
                                     QStringLiteral("脚本")}) {
-            auto *button = new QToolButton(this);
+            auto *button = new QToolButton(menuHolder);
             button->setObjectName("menuBarButton");
             // 对齐 Easycom title_bar.py：下拉菜单按钮文案带 ▾（Qt 原生箭头由 QSS 隐藏）。
             // 「脚本」直接打开窗口、没有菜单，按界面习惯保持纯文字，避免出现点不开的假箭头。
@@ -120,7 +127,7 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
             button->setText(opensMenu ? name + QStringLiteral(" ▾") : name);
             button->setFixedHeight(26);
             button->setToolTip(name);
-            layout->addWidget(button);
+            menuLayout->addWidget(button);
             if (name == QStringLiteral("设置")) {
                 button->setObjectName("windowSettingsButton");
                 settingsButton = button;
@@ -138,6 +145,7 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
             });
             m_menuButtons.insert(name, button);
         }
+        layout->addWidget(menuHolder);
         layout->addSpacing(6);
 
         // 置顶用 📌 图标按钮，并且放在最小化按钮左侧（原为菜单左侧的「置顶」文字按钮）
@@ -145,10 +153,12 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
         m_pinButton->setObjectName("windowPinButton");
         m_pinButton->setCheckable(true);
         m_pinButton->setIcon(QIcon(QStringLiteral(":/icons/pin.png")));
-        m_pinButton->setIconSize(QSize(18, 18));
+        m_pinButton->setIconSize(QSize(16, 16));
         m_pinButton->setToolTip(QStringLiteral("窗口置顶：禁用"));
-        m_pinButton->setFixedSize(26, 26);
+        // Easycom PIN_BUTTON_SIZE = 24
+        m_pinButton->setFixedSize(24, 24);
         layout->addWidget(m_pinButton);
+        layout->addSpacing(2);
     }
 
     auto createWindowButton = [this, layout](const QString &text, const QString &name,

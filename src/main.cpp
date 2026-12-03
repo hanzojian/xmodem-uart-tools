@@ -1419,12 +1419,20 @@ int main(int argc, char *argv[])
                 const int displaySize = fontSizeSpin != nullptr ? fontSizeSpin->value() : pointSize;
                 const QString hack = QStringLiteral("Hack");
                 const QString wenYuan = QStringLiteral("WenYuan Serif SC");
-                const QStringList easycomFamilies{hack, wenYuan};
+                // Easycom 的回退链是 Hack -> SimSun -> WenYuan Serif SC；
+                // Windows 有 SimSun 时中文就用宋体，WenYuan 只是兜底。
+                const QString cjkFace = QFontDatabase::hasFamily(QStringLiteral("SimSun"))
+                    ? QStringLiteral("SimSun") : wenYuan;
+                QStringList expectedFamilies{hack};
+                if (cjkFace == QStringLiteral("SimSun")) {
+                    expectedFamilies.append(QStringLiteral("SimSun"));
+                }
+                expectedFamilies.append(wenYuan);
                 const bool fontUniformOk = mismatches.isEmpty() && receiveView
                     && interfaceInfo.family() == hack && terminalInfo.family() == hack
                     && terminalInfo.fixedPitch() && terminalInfo.pointSize() == displaySize
-                    && window.font().families() == easycomFamilies
-                    && receiveView->font().families() == easycomFamilies
+                    && window.font().families() == expectedFamilies
+                    && receiveView->font().families() == expectedFamilies
                     && QFile::exists(QStringLiteral(":/fonts/LICENSE-Hack.md"))
                     && QFile::exists(QStringLiteral(":/fonts/LICENSE-WenYuanFonts.md"));
                 std::fprintf(stderr, "[selftest] fontUniformOk=%d ui=%s/%d terminal=%s/%d display=%d mismatches='%s'\n",
@@ -1435,7 +1443,8 @@ int main(int argc, char *argv[])
                 passed = passed && fontUniformOk;
                 // Verify the faces Qt actually selects for mixed Latin/Han, not just QFont metadata.
                 QStringList cjkMismatches;
-                const auto checkGlyphRuns = [&](const QString &name, const QFont &font) {
+                const auto checkGlyphRuns = [&](const QString &name, const QFont &font,
+                                                const QString &hanFace) {
                     const QString sample = QStringLiteral("A串口号Z");
                     QTextLayout layout(sample, font);
                     layout.beginLayout();
@@ -1453,7 +1462,7 @@ int main(int argc, char *argv[])
                             }
                         }
                     }
-                    if (actualFamilies != QStringList{hack, wenYuan, wenYuan, wenYuan, hack}) {
+                    if (actualFamilies != QStringList{hack, hanFace, hanFace, hanFace, hack}) {
                         cjkMismatches.append(QStringLiteral("%1=%2").arg(
                             name, actualFamilies.join(QLatin1Char('/'))));
                     }
@@ -1463,7 +1472,7 @@ int main(int argc, char *argv[])
                         cjkMismatches.append(name + QStringLiteral(" missing"));
                         return;
                     }
-                    checkGlyphRuns(name, widget->font());
+                    checkGlyphRuns(name, widget->font(), cjkFace);
                 };
                 checkCjk(QStringLiteral("window"), &window);
                 checkCjk(QStringLiteral("serialLabel"), serialLabel);
@@ -1481,10 +1490,10 @@ int main(int argc, char *argv[])
                         checkCjk(text, button);
                     }
                 }
-                // Exercise a single-family QFont as used by some Qt style/format paths.
+                // 只有 Hack 一个字族时走应用级 Han 回退，此时中文应由注册的 WenYuan 兜底。
                 QFont primaryOnly = window.font();
                 primaryOnly.setFamilies({hack});
-                checkGlyphRuns(QStringLiteral("applicationFallback"), primaryOnly);
+                checkGlyphRuns(QStringLiteral("applicationFallback"), primaryOnly, wenYuan);
                 const bool cjkFontOk = cjkMismatches.isEmpty()
                     && QFontDatabase::applicationFallbackFontFamilies(QChar::Script_Han).contains(wenYuan);
                 std::fprintf(stderr, "[selftest] cjkFontOk=%d mismatches='%s'\n", int(cjkFontOk),
