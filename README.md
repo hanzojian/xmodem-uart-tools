@@ -45,7 +45,7 @@ ctest --test-dir build --output-on-failure
 .\release.ps1 -QtRoot $qt -MinGwRoot $mingw
 ```
 
-发行 ZIP 生成在 `release/`。构建脚本不会生成签名，不会带入 `auto-gen/` 或含真实 Wi‑Fi 配置的示例。公开分发预编译包前，请核对[发行检查清单](RELEASE_CHECKLIST.md)。如需移植烧录模块，见 [XMODEM 移植指南](XMODEM移植指南.md)。
+发行 ZIP 生成在 `release/`。构建脚本不会生成签名，不会带入 `auto-gen/` 或含真实 Wi‑Fi 配置的示例。公开分发预编译包前，请核对[发行检查清单](RELEASE_CHECKLIST.md)。
 
 ## 许可证
 
