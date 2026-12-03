@@ -8,7 +8,7 @@
 #include <QFile>
 #include <QDir>
 #include <QFont>
-#include <QFontDatabase>
+#include <QSpinBox>
 #include <QImage>
 #include <QPainter>
 #include <QJsonDocument>
@@ -311,12 +311,6 @@ int main(int argc, char *argv[])
                        QStringLiteral("启动 v%1; Qt=%2")
                            .arg(QStringLiteral(APP_VERSION), QString::fromLatin1(qVersion())));
     QApplication::setStyle(new FastTooltipStyle(QStyleFactory::create("Fusion")));
-    // 对齐 python theme.py：全局统一显示字体（系统等宽字体及平台回退），UI 字号与 DEFAULT_UI_FONT_SIZE_PT 一致
-    QFont interfaceFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-
-    interfaceFont.setPointSize(12);
-    application.setFont(interfaceFont);
-
     const QStringList arguments = application.arguments();
     const int loopbackTestIndex = arguments.indexOf("--serial-loopback-test");
     if (loopbackTestIndex >= 0) {
@@ -945,11 +939,13 @@ int main(int argc, char *argv[])
                         && intervalEdit->property("unitVisible").toBool()
                         && unitX == 6 + shortTextWidth + 4
                         && unitX + unitWidth <= intervalEdit->width() - 1;
-                    // 6 位数字放不下单位时只保证数字完整可见
+                    // 不同 UI 字体的六位数字宽度不同；单位仅在数字右侧放得下时绘制。
                     intervalEdit->setText(QStringLiteral("600000"));
                     QApplication::processEvents();
+                    const int longUnitX = 6 + metrics.horizontalAdvance(intervalEdit->text()) + 4;
+                    const bool longUnitFits = longUnitX + unitWidth <= intervalEdit->width() - 6;
                     intervalUnitOk = intervalUnitOk
-                        && !intervalEdit->property("unitVisible").toBool();
+                        && intervalEdit->property("unitVisible").toBool() == longUnitFits;
                     intervalEdit->clear();
                     QApplication::processEvents();
                     intervalUnitOk = intervalUnitOk
@@ -1359,19 +1355,19 @@ int main(int argc, char *argv[])
                 std::fflush(stderr);
                 passed = passed && serialWidthOk;
             }
-            // 回归防护：串口行与正文控件必须解析为同一套全局显示字体/字号。
+            // 常用界面控件与计数使用同一套 UI 字体；串口正文保持等宽，两者共享字号。
             {
-                QFontInfo referenceInfo(window.font());
-                const QString family = referenceInfo.family();
-                const int pointSize = referenceInfo.pointSize();
+                const QFontInfo interfaceInfo(window.font());
+                const int pointSize = interfaceInfo.pointSize();
                 QStringList mismatches;
-                const auto checkFont = [&](const QString &name, QWidget *widget) {
+                const auto checkFont = [&](const QString &name, QWidget *widget, const QFontInfo &expected) {
                     if (widget == nullptr) {
                         mismatches.append(name + QStringLiteral(" missing"));
                         return;
                     }
                     const QFontInfo info(widget->font());
-                    if (info.family() != family || info.pointSize() != pointSize) {
+                    if (info.family() != expected.family() || info.pointSize() != expected.pointSize()
+                        || info.weight() != expected.weight()) {
                         mismatches.append(QStringLiteral("%1=%2/%3").arg(
                             name, info.family()).arg(info.pointSize()));
                     }
@@ -1388,21 +1384,29 @@ int main(int argc, char *argv[])
                 auto *openButton = window.findChild<QPushButton *>(QStringLiteral("connectButton"));
                 auto *receiveView = window.findChild<QPlainTextEdit *>(QStringLiteral("receiveView"));
                 auto *sendInput = window.findChild<QPlainTextEdit *>(QStringLiteral("sendInput"));
-                checkFont(QStringLiteral("serialLabel"), serialLabel);
-                checkFont(QStringLiteral("portEdit"), portCombo != nullptr ? portCombo->lineEdit() : nullptr);
-                checkFont(QStringLiteral("baudEdit"), window.findChild<QComboBox *>(QStringLiteral("baudCombo")) != nullptr
-                    ? window.findChild<QComboBox *>(QStringLiteral("baudCombo"))->lineEdit() : nullptr);
-                checkFont(QStringLiteral("noteEdit"), noteEdit);
-                checkFont(QStringLiteral("openButton"), openButton);
-                checkFont(QStringLiteral("receiveView"), receiveView);
-                checkFont(QStringLiteral("sendInput"), sendInput);
-                const bool fontUniformOk = mismatches.isEmpty();
-                std::fprintf(stderr, "[selftest] fontUniformOk=%d base=%s/%d mismatches='%s'\n",
-                             int(fontUniformOk), family.toUtf8().constData(), pointSize,
+                auto *baudCombo = window.findChild<QComboBox *>(QStringLiteral("baudCombo"));
+                auto *title = window.findChild<QLabel *>(QStringLiteral("windowTitleText"));
+                auto *txBytes = window.findChild<QLabel *>(QStringLiteral("txBytesLabel"));
+                auto *rxBytes = window.findChild<QLabel *>(QStringLiteral("receiveSelBytesLabel"));
+                checkFont(QStringLiteral("serialLabel"), serialLabel, interfaceInfo);
+                checkFont(QStringLiteral("title"), title, interfaceInfo);
+                checkFont(QStringLiteral("txBytes"), txBytes, interfaceInfo);
+                checkFont(QStringLiteral("rxBytes"), rxBytes, interfaceInfo);
+                checkFont(QStringLiteral("portEdit"), portCombo ? portCombo->lineEdit() : nullptr, interfaceInfo);
+                checkFont(QStringLiteral("baudEdit"), baudCombo ? baudCombo->lineEdit() : nullptr, interfaceInfo);
+                checkFont(QStringLiteral("noteEdit"), noteEdit, interfaceInfo);
+                checkFont(QStringLiteral("openButton"), openButton, interfaceInfo);
+                const QFontInfo terminalInfo(receiveView ? receiveView->font() : window.font());
+                checkFont(QStringLiteral("sendInput"), sendInput, terminalInfo);
+                const bool fontUniformOk = mismatches.isEmpty() && receiveView
+                    && terminalInfo.fixedPitch() && terminalInfo.pointSize() == pointSize;
+                std::fprintf(stderr, "[selftest] fontUniformOk=%d ui=%s/%d terminal=%s mismatches='%s'\n",
+                             int(fontUniformOk), qPrintable(interfaceInfo.family()), pointSize,
+                             qPrintable(terminalInfo.family()),
                              mismatches.join(QStringLiteral(", ")).toUtf8().constData());
                 std::fflush(stderr);
                 passed = passed && fontUniformOk;
-                // 回归防护：中文由回退字体渲染，控件级加粗/换族会让中文字形与其它控件不一致
+                // 比较真实字重下的中文渲染，避免控件只报告同一字族却显示出不同字形。
                 const auto renderCjk = [](const QFont &font) {
                     QImage image(180, 44, QImage::Format_ARGB32_Premultiplied);
                     image.fill(Qt::black);
@@ -1420,11 +1424,7 @@ int main(int argc, char *argv[])
                         cjkMismatches.append(name + QStringLiteral(" missing"));
                         return;
                     }
-                    // 只比较字体族/字号/回退链：按钮的加粗是 QSS 的有意设计
-                    //（如 connectButton 的 font-weight:700），不能算字体回退回归。
-                    QFont comparable = widget->font();
-                    comparable.setWeight(window.font().weight());
-                    const QImage image = renderCjk(comparable);
+                    const QImage image = renderCjk(widget->font());
                     int diff = 0;
                     for (int y = 0; y < image.height(); ++y) {
                         for (int x = 0; x < image.width(); ++x) {
@@ -1440,8 +1440,9 @@ int main(int argc, char *argv[])
                 };
                 checkCjk(QStringLiteral("serialLabel"), serialLabel);
                 checkCjk(QStringLiteral("openButton"), openButton);
-                checkCjk(QStringLiteral("receiveView"), receiveView);
-                checkCjk(QStringLiteral("sendInput"), sendInput);
+                checkCjk(QStringLiteral("title"), title);
+                checkCjk(QStringLiteral("txBytes"), txBytes);
+                checkCjk(QStringLiteral("rxBytes"), rxBytes);
                 for (QPushButton *button : window.findChildren<QPushButton *>()) {
                     const QString text = button->text();
                     if (text == QStringLiteral("DTR") || text == QStringLiteral("RTS")
@@ -1455,6 +1456,28 @@ int main(int argc, char *argv[])
                              cjkMismatches.join(QStringLiteral(", ")).toUtf8().constData());
                 std::fflush(stderr);
                 passed = passed && cjkFontOk;
+
+                auto *fontSize = window.findChild<QSpinBox *>(QStringLiteral("displayFontSize"));
+                bool fontResizeOk = fontSize && title && txBytes && rxBytes && openButton
+                    && receiveView && sendInput && noteEdit;
+                if (fontResizeOk) {
+                    const int previousSize = fontSize->value();
+                    fontSize->setValue(24);
+                    QApplication::processEvents();
+                    for (QWidget *widget : {static_cast<QWidget *>(title), static_cast<QWidget *>(txBytes),
+                                            static_cast<QWidget *>(rxBytes), static_cast<QWidget *>(noteEdit),
+                                            static_cast<QWidget *>(openButton), static_cast<QWidget *>(receiveView),
+                                            static_cast<QWidget *>(sendInput)}) {
+                        fontResizeOk = fontResizeOk && widget->font().pointSize() == 24;
+                    }
+                    fontResizeOk = fontResizeOk && openButton->height() >= openButton->fontMetrics().height()
+                        && openButton->width() >= openButton->fontMetrics().horizontalAdvance(openButton->text())
+                        && noteEdit->height() >= noteEdit->fontMetrics().height();
+                    fontSize->setValue(previousSize);
+                    QApplication::processEvents();
+                }
+                std::fprintf(stderr, "[selftest] fontResizeOk=%d\n", int(fontResizeOk));
+                passed = passed && fontResizeOk;
             }
             // 回归防护：串口配置历史（uart-history/history.json）需按端口记忆备注与参数
             {

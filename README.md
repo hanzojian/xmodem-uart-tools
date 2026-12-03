@@ -1,6 +1,6 @@
 # XMODEM UART Tools
 
-Windows x64 串口调试工具，使用 C++17、Qt 6 Widgets 和 Qt SerialPort 实现。支持普通/HEX/ANSI 终端显示、时间戳、检索、关键字高亮、自动保存、XMODEM 烧录和独立的 Python 压测脚本。字体使用系统等宽字体和系统回退，不随包分发字体文件。
+Windows x64 串口调试工具，使用 C++17、Qt 6 Widgets 和 Qt SerialPort 实现。支持普通/HEX/ANSI 终端显示、时间戳、检索、关键字高亮、自动保存、XMODEM 烧录和独立的 Python 压测脚本。界面使用系统 UI 字体，收发正文与扩展指令输入使用系统等宽字体；字号在「设置 → 字体大小」中调整，不随包分发字体文件。
 
 ## 使用预编译包
 

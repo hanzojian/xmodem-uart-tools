@@ -74,6 +74,7 @@
 #include <QTextEdit>
 #include <QTextStream>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 #include <QWidgetAction>
 
@@ -122,17 +123,36 @@ void makeLockedCombo(QComboBox *combo)
     }
 }
 
-// 对齐 python theme.py：全局统一显示字体（系统等宽字体与平台回退），控件字号取
-// DEFAULT_UI_FONT_SIZE_PT = 12pt
-constexpr int ChromeFontSizePt = 12;
-
 // python ReceivePanel.ECHO_NEWLINE_ICON（U+2936，⤶）
 const QString EchoNewlineIcon = QString(QChar(0x2936));
 
-// 显示字体（接收/发送正文、扩展指令行、检索栏尺寸基准）
+QFont makeInterfaceFont(int pointSize)
+{
+    QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+#ifdef Q_OS_WIN
+    const QString cjkFamily = QStringLiteral("Microsoft YaHei UI");
+    if (QFontDatabase::hasFamily(cjkFamily)) {
+        font.setFamily(cjkFamily);
+    }
+#endif
+    font.setPointSize(pointSize);
+    return font;
+}
+
+// 只有串口正文和命令输入使用等宽字体；界面标签与表单统一使用 UI 字体。
 QFont makeDisplayFont(int pointSize)
 {
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+#ifdef Q_OS_WIN
+    const QString terminalFamily = QStringLiteral("Consolas");
+    if (QFontDatabase::hasFamily(terminalFamily)) {
+        font.setFamily(terminalFamily);
+    }
+    const QString uiFamily = makeInterfaceFont(pointSize).family();
+    if (!uiFamily.isEmpty() && uiFamily != font.family()) {
+        font.setFamilies({font.family(), uiFamily});
+    }
+#endif
     font.setPointSize(pointSize);
     font.setStyleHint(QFont::Monospace);
     return font;
@@ -455,7 +475,6 @@ MainWindow::MainWindow(QWidget *parent)
     restoreSettings();
     m_receiveView->setDisplayLimit(
         qMax(1, m_config.value("buffer_size_mb", DefaultBufferSizeMb).toInt()) * 1024 * 1024);
-    applyTheme();
     refreshPorts();
     QTimer::singleShot(0, this, &MainWindow::showFirstUseNoticeIfNeeded);
 
@@ -688,7 +707,7 @@ void MainWindow::buildUi()
                              static_cast<QWidget *>(m_dataBitsCombo),
                              static_cast<QWidget *>(m_parityCombo),
                              static_cast<QWidget *>(m_stopBitsCombo)}) {
-        control->setFixedWidth(serialControlWidth);
+        control->setProperty("baseSerialWidth", serialControlWidth);
     }
     m_dtrButton = new QPushButton("DTR", serialPanel);
     m_dtrButton->setCheckable(true);
@@ -812,6 +831,7 @@ void MainWindow::buildUi()
     m_encodingCombo->addItems({"UTF-8", "GBK", "ASCII"});
     m_encodingCombo->hide();
     m_fontSizeSpin = new QSpinBox(receiveFrame);
+    m_fontSizeSpin->setObjectName("displayFontSize");
     m_fontSizeSpin->setRange(8, 48);
     m_fontSizeSpin->hide();
 
@@ -845,10 +865,10 @@ void MainWindow::buildUi()
     m_xmodemButton->setObjectName("xmodemButton");
     m_terminalButton = createToolButton(receiveTools, ":/icons/terminal.png", "T", QStringLiteral("终端模式"), true);
     m_timestampCheck = createToolButton(receiveTools, ":/icons/timestamp.png", "T", QStringLiteral("显示时间戳"), true);
-    m_receiveHexCheck = createToolButton(receiveTools, ":/icons/document.png", "H", QStringLiteral("HEX 显示"), true);
-    m_autoScrollButton = createToolButton(receiveTools, ":/icons/scroll.png", "A", QStringLiteral("自动滚动"), true);
+    m_receiveHexCheck = createToolButton(receiveTools, ":/icons/hex-mode.png", "H", QStringLiteral("HEX 显示"), true);
+    m_autoScrollButton = createToolButton(receiveTools, ":/icons/auto-scroll.png", "A", QStringLiteral("自动滚动"), true);
     m_autoScrollButton->setChecked(true);
-    m_commandCheck = createToolButton(receiveTools, ":/icons/commands.png", "E", QStringLiteral("扩展指令"), true);
+    m_commandCheck = createToolButton(receiveTools, ":/icons/extended-commands.png", "E", QStringLiteral("扩展指令"), true);
     m_searchButton = createToolButton(receiveTools, ":/icons/search.png", "F", QStringLiteral("搜索接收内容"), true);
     m_searchButton->setObjectName("searchButton");
     // 与原版 receive_panel 控制列顺序一致
@@ -989,7 +1009,7 @@ void MainWindow::buildUi()
     auto *sendToolLayout = new QVBoxLayout(sendTools);
     sendToolLayout->setContentsMargins(0, 0, 0, 0);
     sendToolLayout->setSpacing(4);
-    m_sendHexCheck = createToolButton(sendTools, ":/icons/document.png", "H", QStringLiteral("HEX 发送"), true);
+    m_sendHexCheck = createToolButton(sendTools, ":/icons/hex-mode.png", "H", QStringLiteral("HEX 发送"), true);
     m_crlfCheck = createToolButton(sendTools, ":/icons/crlf.png", QString(), QStringLiteral("追加 CRLF"), true);
     m_autoSendCheck = createToolButton(sendTools, ":/icons/auto-send.png", "A", QStringLiteral("自动发送"), true);
     sendToolLayout->addWidget(m_sendHexCheck, 0, Qt::AlignRight);
@@ -2107,7 +2127,7 @@ void MainWindow::applyTheme()
         QPlainTextEdit#keywordInput { border: none; background: transparent; }
         QWidget#windowTitleBar { background: #2d2d2d; }
         QWidget { color: #d0d0d0; }
-        QLabel#windowTitleText { color: #d0d0d0; font-weight: 700; }
+        QLabel#windowTitleText { color: #d0d0d0; }
         QPushButton#windowMinButton, QPushButton#windowMaxButton, QPushButton#windowCloseButton {
             min-width: 46px; max-width: 46px; min-height: 34px; max-height: 34px;
             background: transparent; border: none; border-radius: 0; padding: 0;
@@ -2140,11 +2160,8 @@ void MainWindow::applyTheme()
             min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
             background: transparent; border: none; padding: 0;
         }
-        /* 对齐 python theme.py：全局统一显示字体与字号（系统字体），所有控件（含正文编辑区）
-           一致，避免同一行里控件字号不同导致「有的高有的低」。字号取「字体大小」设置，改字号时重建 QSS */
-        * {
-            font-size: __UI_FONT_SIZE__pt;
-        }
+        /* 只统一字号；字体族由界面/终端的 QFont 分别决定。原生控件与样式表控件同字号。 */
+        * { font-size: __UI_FONT_SIZE__pt; }
         QFrame#serialPanel, QFrame#workPanel {
             /* python 版这些面板是无边框透明容器，不再画可见外框 */
             background: transparent; border: none;
@@ -2222,8 +2239,15 @@ void MainWindow::applyTheme()
         QPushButton#xmodemButton:disabled, QPushButton#searchButton:disabled {
             color: #686e75; background: transparent; border: none;
         }
+        QWidget#toolRail > QPushButton { border-radius: 4px; }
+        QWidget#toolRail > QPushButton:enabled:hover:!checked {
+            background: rgba(235, 243, 250, 36);
+        }
+        QWidget#toolRail > QPushButton:enabled:hover:checked {
+            background: rgba(76, 175, 80, 166);
+        }
                 QPushButton#connectButton {
-            color: #d6d9dd; background: #383c41; border-color: #50555b; font-weight: 700;
+            color: #d6d9dd; background: #383c41; border-color: #50555b;
         }
         QPushButton#connectButton:hover { background: #42474d; border-color: #747b84; }
         QPushButton#connectButton:checked { color: #ffffff; background: #28734b; border-color: #3c9667; }
@@ -2254,7 +2278,6 @@ void MainWindow::applyTheme()
         QLabel#txBytesLabel, QLabel#selBytesLabel, QLabel#receiveSelBytesLabel {
             color: #FFFFFF; background: rgba(0, 0, 0, 140);
             border: none; border-radius: 6px; padding: 2px 8px;
-            font-size: 15px;
         }
         /* 对齐 python EmojiButton：未勾选为透明无框，hover 只加 2px 灰边 */
         QPushButton#historyOverlayButton, QPushButton#expandButton {
@@ -2275,15 +2298,8 @@ void MainWindow::applyTheme()
         QPushButton#resetCountersButton:hover { background: #42474d; border-color: #747b84; }
         QToolTip { background: #41464c; color: #ffffff; border: 1px solid #666d75; }
     )");
-    styleSheet.replace(QStringLiteral("__UI_FONT_SIZE__"),
-                       QString::number(m_config.value("font_size", 11).toInt()));
+    styleSheet.replace(QStringLiteral("__UI_FONT_SIZE__"), QString::number(m_fontSizeSpin->value()));
     setStyleSheet(styleSheet);
-    // QSS 的 font-family/font-size 会改变控件字体，宽度需在此之后按实际字宽重算
-    updateToggleWidths();
-    // 接收区装订线宽度随字号变化，必须在此显式重算（否则分隔线与发送框装订线错位）
-    if (m_receiveView != nullptr) {
-        m_receiveView->refreshGutterMetrics();
-    }
     // QSS 里 QPushButton 的 min-height(20px)+padding(4px)+边框(1px) 会把控件最小高度抬到
     // 30px，覆盖 setFixedSize 设下的最小值，发送按钮因此被压成 80x30；样式生效后重新固定,
     // 保证发送按钮与间隔输入同宽对齐。
@@ -2308,8 +2324,17 @@ void MainWindow::updateToggleWidths()
         return;
     }
     // 对齐 python 版：DTR/RTS 按字宽 + 14，发送回显/打开串口/自动重连 共用两者之和
-    const int dtrWidth = m_dtrButton->fontMetrics().horizontalAdvance(m_dtrButton->text()) + 14;
-    const int rtsWidth = m_rtsButton->fontMetrics().horizontalAdvance(m_rtsButton->text()) + 14;
+    int dtrWidth = m_dtrButton->fontMetrics().horizontalAdvance(m_dtrButton->text()) + 14;
+    int rtsWidth = m_rtsButton->fontMetrics().horizontalAdvance(m_rtsButton->text()) + 14;
+    int requiredWidth = 0;
+    for (QPushButton *button : {m_openButton, m_echoCheck, m_reconnectCheck}) {
+        if (button != nullptr) {
+            requiredWidth = qMax(requiredWidth, button->fontMetrics().horizontalAdvance(button->text()) + 10);
+        }
+    }
+    const int extraWidth = qMax(0, requiredWidth - dtrWidth - 6 - rtsWidth);
+    dtrWidth += extraWidth / 2;
+    rtsWidth += extraWidth - extraWidth / 2;
     m_dtrButton->setFixedWidth(dtrWidth);
     m_rtsButton->setFixedWidth(rtsWidth);
     const int toggleWidth = dtrWidth + 6 + rtsWidth;
@@ -2335,33 +2360,53 @@ void MainWindow::updateToggleWidths()
 
 void MainWindow::applyDisplayFont(int pointSize)
 {
+    const QFont interfaceFont = makeInterfaceFont(pointSize);
+    QApplication::setFont(interfaceFont);
+    setFont(interfaceFont);
+    applyTheme();
     const QFont displayFont = makeDisplayFont(pointSize);
     m_receiveView->setFont(displayFont);
     m_sendInput->setFont(displayFont);
+    m_commandPanel->setDisplayFont(displayFont);
+    // 计数是界面文字，不继承父级编辑器的等宽字体。
+    for (QLabel *label : {m_txBytesLabel, m_selBytesLabel, m_receiveSelLabel}) {
+        label->setFont(interfaceFont);
+    }
+    const QFontMetrics uiMetrics(interfaceFont);
+    const int serialHeight = qMax(28, uiMetrics.height() + 8);
+    const int minInputWidth = uiMetrics.horizontalAdvance(QStringLiteral("1152000")) + 28;
+    for (QWidget *control : {static_cast<QWidget *>(m_portCombo),
+                             static_cast<QWidget *>(m_baudCombo),
+                             static_cast<QWidget *>(m_noteEdit),
+                             static_cast<QWidget *>(m_dataBitsCombo),
+                             static_cast<QWidget *>(m_stopBitsCombo),
+                             static_cast<QWidget *>(m_parityCombo)}) {
+        control->setFixedHeight(serialHeight);
+        control->setFixedWidth(qMax(control->property("baseSerialWidth").toInt(), minInputWidth));
+    }
+    for (QPushButton *button : {m_dtrButton, m_rtsButton, m_openButton, m_echoCheck, m_reconnectCheck}) {
+        button->setFixedHeight(serialHeight);
+    }
+    m_titleBar->setFixedHeight(qMax(34, uiMetrics.height() + 10));
+    for (QToolButton *button : m_titleBar->findChildren<QToolButton *>()) {
+        button->setFixedHeight(qMax(26, uiMetrics.height() + 4));
+    }
+    const int sendWidth = qMax(SendColumnWidth,
+                               uiMetrics.horizontalAdvance(QStringLiteral("600000")) + 2 * IntervalPaddingX);
+    m_sendButton->setFixedSize(sendWidth, SendColumnWidth);
+    m_intervalEdit->setFixedSize(sendWidth, qMax(38, uiMetrics.height() + 8));
+    statusBar()->setFixedHeight(qMax(24, uiMetrics.height() + 4));
+    if (auto *reset = statusBar()->findChild<QPushButton *>(QStringLiteral("resetCountersButton"))) {
+        reset->setFixedHeight(qMax(20, uiMetrics.height() + 2));
+    }
+    m_searchCombo->setFixedHeight(qMax(searchControlHeight(), uiMetrics.height() + 8));
+    updateToggleWidths();
+    m_receiveView->refreshGutterMetrics();
     syncSendCrlfGhostFont();
     updateSendCrlfGhost();
+    updateSendByteCount();
+    updateReceiveSelectionByteCount();
     updateIntervalUnitLabel();
-    m_commandPanel->setDisplayFont(displayFont);
-    // 对齐 python 版 _apply_display_fonts：串口参数控件与检索输入框同样跟随字号
-    for (QComboBox *combo : {m_portCombo, m_baudCombo, m_dataBitsCombo, m_stopBitsCombo,
-                             m_parityCombo}) {
-        combo->setFont(displayFont);
-        if (combo->lineEdit() != nullptr) {
-            combo->lineEdit()->setFont(displayFont);
-        }
-        if (combo->view() != nullptr) {
-            combo->view()->setFont(displayFont);
-        }
-    }
-    m_noteEdit->setFont(displayFont);
-    if (m_searchInput != nullptr) {
-        m_searchInput->setFont(displayFont);
-    }
-    if (m_searchCombo != nullptr && m_searchCombo->view() != nullptr) {
-        m_searchCombo->view()->setFont(displayFont);
-    }
-    // 全局 QSS 统一控制字号，改字号必须重建样式表（含按钮宽度、固定尺寸重算）
-    applyTheme();
 }
 
 void MainWindow::restoreSettings()
@@ -4220,7 +4265,7 @@ void MainWindow::showSendHistory()
         ? qMin(MenuMaxWidth, available.width() - ScreenMargin) : MenuMaxWidth;
     const int maxHeight = available.isValid() ? available.height() - 32 : 600;
 
-    const QFont historyFont = makeDisplayFont(11);
+    const QFont historyFont = m_sendInput->font();
     const QFontMetrics metrics(historyFont);
     const int tagIconSide = qMax(TagMinSize, metrics.height());
     const QString fontCss = displayFontCss(historyFont);
@@ -4265,7 +4310,7 @@ void MainWindow::showSendHistory()
         display.replace(QLatin1Char('\n'), EchoNewlineIcon);
         QStringList tags;
         if (hexOn) {
-            tags.append(QStringLiteral(":/icons/document.png"));
+            tags.append(QStringLiteral(":/icons/hex-mode.png"));
         }
         if (crlfOn) {
             tags.append(QStringLiteral(":/icons/crlf.png"));

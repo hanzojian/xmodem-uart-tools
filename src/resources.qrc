@@ -9,9 +9,9 @@
         <file alias="icons/expand.png">../assets/icons/expand.png</file>
         <file alias="icons/terminal.png">../assets/icons/terminal.png</file>
         <file alias="icons/timestamp.png">../assets/icons/timestamp.png</file>
-        <file alias="icons/document.png">../assets/icons/document.png</file>
-        <file alias="icons/scroll.png">../assets/icons/scroll.png</file>
-        <file alias="icons/commands.png">../assets/icons/commands.png</file>
+        <file alias="icons/hex-mode.png">../assets/icons/hex-mode.png</file>
+        <file alias="icons/auto-scroll.png">../assets/icons/auto-scroll.png</file>
+        <file alias="icons/extended-commands.png">../assets/icons/extended-commands.png</file>
         <file alias="icons/search.png">../assets/icons/search.png</file>
         <file alias="icons/search-case.png">../assets/icons/search-case.png</file>
         <file alias="icons/search-word.png">../assets/icons/search-word.png</file>

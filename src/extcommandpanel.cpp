@@ -582,7 +582,7 @@ void ExtCommandPanel::scheduleSave()
 void ExtCommandPanel::addRow(const QJsonObject &item, int insertIndex)
 {
     // 列顺序与尺寸对齐 python 版 _add_row_widget：
-    // 输入框(弹性) | 行号 | HEX 📄 | CRLF 🔚 | 删除 ✖ | 行内插入 ➕
+    // 输入框(弹性) | 行号 | HEX | CRLF 🔚 | 删除 ✖ | 行内插入 ➕
     auto *container = new QWidget(this);
     auto *layout = new QHBoxLayout(container);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -609,7 +609,7 @@ void ExtCommandPanel::addRow(const QJsonObject &item, int insertIndex)
     row.hex->setObjectName("emojiButton");
     row.hex->setCheckable(true);
     row.hex->setFixedSize(RowHeight, RowHeight);
-    row.hex->setIcon(QIcon(":/icons/document.png"));
+    row.hex->setIcon(QIcon(":/icons/hex-mode.png"));
     row.hex->setIconSize(QSize(EmojiIconSide, EmojiIconSide));
     row.hex->setChecked(item.value("hex").toBool(false));
     layout->addWidget(row.hex);
