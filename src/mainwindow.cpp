@@ -126,6 +126,10 @@ void makeLockedCombo(QComboBox *combo)
 // python ReceivePanel.ECHO_NEWLINE_ICON（U+2936，⤶）
 const QString EchoNewlineIcon = QString(QChar(0x2936));
 
+// 对齐 Easycom config/ui.py DEFAULT_UI_FONT_SIZE_PT：标签、按钮、标题栏等界面控件固定 12pt；
+// 「字体大小」只影响收发正文与扩展指令输入（Easycom 的 config.font_size）。
+constexpr int UiFontSizePt = 12;
+
 QString loadFontFamily(const QString &resource, const QString &preferredFamily)
 {
     const int id = QFontDatabase::addApplicationFont(resource);
@@ -2171,7 +2175,7 @@ void MainWindow::applyTheme()
         QPlainTextEdit#keywordInput { border: none; background: transparent; }
         QWidget#windowTitleBar { background: #2d2d2d; }
         QWidget { color: #d0d0d0; }
-        QLabel#windowTitleText { color: #d0d0d0; }
+        QLabel#windowTitleText { color: #d0d0d0; font-weight: 700; }
         QPushButton#windowMinButton, QPushButton#windowMaxButton, QPushButton#windowCloseButton {
             min-width: 46px; max-width: 46px; min-height: 34px; max-height: 34px;
             background: transparent; border: none; border-radius: 0; padding: 0;
@@ -2193,7 +2197,7 @@ void MainWindow::applyTheme()
            windowSettingsButton，必须一并列出，否则它会退回 Fusion 默认按钮样式（出现框框） */
         QToolButton#menuBarButton, QToolButton#windowSettingsButton {
             color: #d6d9dd; background: transparent; border: none;
-            border-radius: 4px; padding: 0 7px;
+            border-radius: 4px; padding: 2px 5px;
         }
         QToolButton#menuBarButton:hover, QToolButton#windowSettingsButton:hover {
             background: #3a3a3a;
@@ -2204,8 +2208,13 @@ void MainWindow::applyTheme()
             min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
             background: transparent; border: none; padding: 0;
         }
-        /* 只统一字号；字体族由界面/终端的 QFont 分别决定。原生控件与样式表控件同字号。 */
+        /* 只统一字号；字体族由界面/终端的 QFont 分别决定。原生控件与样式表控件同字号。
+           Easycom 的界面控件固定 12pt，收发正文再按「字体大小」单独覆盖。 */
         * { font-size: __UI_FONT_SIZE__pt; }
+        QPlainTextEdit#receiveView, QPlainTextEdit#sendInput,
+        QWidget#lineNumberGutter, QWidget#sendLineNumberGutter {
+            font-size: __DISPLAY_FONT_SIZE__pt;
+        }
         QFrame#serialPanel, QFrame#workPanel {
             /* python 版这些面板是无边框透明容器，不再画可见外框 */
             background: transparent; border: none;
@@ -2342,7 +2351,8 @@ void MainWindow::applyTheme()
         QPushButton#resetCountersButton:hover { background: #42474d; border-color: #747b84; }
         QToolTip { background: #41464c; color: #ffffff; border: 1px solid #666d75; }
     )");
-    styleSheet.replace(QStringLiteral("__UI_FONT_SIZE__"), QString::number(m_fontSizeSpin->value()));
+    styleSheet.replace(QStringLiteral("__UI_FONT_SIZE__"), QString::number(UiFontSizePt));
+    styleSheet.replace(QStringLiteral("__DISPLAY_FONT_SIZE__"), QString::number(m_fontSizeSpin->value()));
     setStyleSheet(styleSheet);
     // QSS 里 QPushButton 的 min-height(20px)+padding(4px)+边框(1px) 会把控件最小高度抬到
     // 30px，覆盖 setFixedSize 设下的最小值，发送按钮因此被压成 80x30；样式生效后重新固定,
@@ -2404,7 +2414,8 @@ void MainWindow::updateToggleWidths()
 
 void MainWindow::applyDisplayFont(int pointSize)
 {
-    const QFont interfaceFont = makeInterfaceFont(pointSize);
+    // 界面控件固定 UiFontSizePt（Easycom DEFAULT_UI_FONT_SIZE_PT），只有收发正文跟随「字体大小」。
+    const QFont interfaceFont = makeInterfaceFont(UiFontSizePt);
     QApplication::setFont(interfaceFont);
     setFont(interfaceFont);
     applyTheme();
@@ -2418,7 +2429,6 @@ void MainWindow::applyDisplayFont(int pointSize)
     }
     const QFontMetrics uiMetrics(interfaceFont);
     const int serialHeight = qMax(28, uiMetrics.height() + 8);
-    const int minInputWidth = uiMetrics.horizontalAdvance(QStringLiteral("1152000")) + 28;
     for (QWidget *control : {static_cast<QWidget *>(m_portCombo),
                              static_cast<QWidget *>(m_baudCombo),
                              static_cast<QWidget *>(m_noteEdit),
@@ -2426,7 +2436,8 @@ void MainWindow::applyDisplayFont(int pointSize)
                              static_cast<QWidget *>(m_stopBitsCombo),
                              static_cast<QWidget *>(m_parityCombo)}) {
         control->setFixedHeight(serialHeight);
-        control->setFixedWidth(qMax(control->property("baseSerialWidth").toInt(), minInputWidth));
+        // 对齐 Easycom：控件宽度固定为 8 个 "W"；不随界面字号撑宽，保持逐列对齐。
+        control->setFixedWidth(control->property("baseSerialWidth").toInt());
     }
     for (QPushButton *button : {m_dtrButton, m_rtsButton, m_openButton, m_echoCheck, m_reconnectCheck}) {
         button->setFixedHeight(serialHeight);

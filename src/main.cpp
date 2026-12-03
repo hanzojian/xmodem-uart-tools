@@ -750,12 +750,19 @@ int main(int argc, char *argv[])
                 }
                 bool jumpOk = false;
                 if (nextButton != nullptr && receiveView != nullptr) {
-                    // 前面的终端用例已重置过文档，这里重新准备两处匹配
+                    // 前面的终端用例已重置过文档；先清空检索词，确保重新输入一定触发一次完整检索，
+                    // 再等到匹配数落定（旧写法固定等 150ms，检索被跳过时会误判为 0 条匹配）。
+                    searchInput->clear();
+                    QApplication::processEvents();
                     receiveView->setPlainText(QStringLiteral("alpha error\nbeta\ngamma ERROR"));
                     searchInput->setText(QStringLiteral("error"));
-                    QEventLoop searchLoop;
-                    QTimer::singleShot(150, &searchLoop, &QEventLoop::quit);
-                    searchLoop.exec();
+                    QElapsedTimer jumpWait;
+                    jumpWait.start();
+                    while (jumpWait.elapsed() < 2000
+                           && !searchCount->text().endsWith(QStringLiteral("/2]"))) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    }
+                    // 首次跳转统一定位到最后一条匹配。
                     nextButton->click();
                     jumpOk = searchCount->text() == QStringLiteral("[2/2]");
                     searchInput->clear();
@@ -1256,7 +1263,9 @@ int main(int argc, char *argv[])
                 QToolButton *scriptButton = nullptr;
                 for (QToolButton *button :
                      window.findChildren<QToolButton *>(QStringLiteral("menuBarButton"))) {
-                    if (button->text() == QStringLiteral("脚本")) {
+                    // 带菜单的按钮文案末尾有 ▾，脚本按钮没有；用前缀匹配避免依赖后缀。
+                    if (button->toolTip() == QStringLiteral("脚本")
+                        || button->text().startsWith(QStringLiteral("脚本"))) {
                         scriptButton = button;
                         break;
                     }
@@ -1267,6 +1276,7 @@ int main(int argc, char *argv[])
                     QApplication::processEvents();
                 }
                 auto *scriptDialog = window.findChild<QDialog *>(QStringLiteral("pythonScriptDialog"));
+                // 对话框是界面文字，跟随固定 12pt 的界面字体。
                 const QFontInfo baseInfo(window.font());
                 bool scriptFontOk = directScriptButton && scriptDialog && scriptDialog->isVisible();
                 QStringList scriptFonts;
@@ -1392,7 +1402,11 @@ int main(int argc, char *argv[])
                 auto *txBytes = window.findChild<QLabel *>(QStringLiteral("txBytesLabel"));
                 auto *rxBytes = window.findChild<QLabel *>(QStringLiteral("receiveSelBytesLabel"));
                 checkFont(QStringLiteral("serialLabel"), serialLabel, interfaceInfo);
-                checkFont(QStringLiteral("title"), title, interfaceInfo);
+                // 标题按 Easycom 的 titleBarTitle 规则有意加粗，字重单独判定，不参与统一性比较。
+                if (title == nullptr || QFontInfo(title->font()).family() != interfaceInfo.family()
+                    || title->font().weight() <= QFont::Normal) {
+                    mismatches.append(QStringLiteral("title"));
+                }
                 checkFont(QStringLiteral("txBytes"), txBytes, interfaceInfo);
                 checkFont(QStringLiteral("rxBytes"), rxBytes, interfaceInfo);
                 checkFont(QStringLiteral("portEdit"), portCombo ? portCombo->lineEdit() : nullptr, interfaceInfo);
@@ -1401,19 +1415,21 @@ int main(int argc, char *argv[])
                 checkFont(QStringLiteral("openButton"), openButton, interfaceInfo);
                 const QFontInfo terminalInfo(receiveView ? receiveView->font() : window.font());
                 checkFont(QStringLiteral("sendInput"), sendInput, terminalInfo);
+                auto *fontSizeSpin = window.findChild<QSpinBox *>(QStringLiteral("displayFontSize"));
+                const int displaySize = fontSizeSpin != nullptr ? fontSizeSpin->value() : pointSize;
                 const QString hack = QStringLiteral("Hack");
                 const QString wenYuan = QStringLiteral("WenYuan Serif SC");
                 const QStringList easycomFamilies{hack, wenYuan};
                 const bool fontUniformOk = mismatches.isEmpty() && receiveView
                     && interfaceInfo.family() == hack && terminalInfo.family() == hack
-                    && terminalInfo.fixedPitch() && terminalInfo.pointSize() == pointSize
+                    && terminalInfo.fixedPitch() && terminalInfo.pointSize() == displaySize
                     && window.font().families() == easycomFamilies
                     && receiveView->font().families() == easycomFamilies
                     && QFile::exists(QStringLiteral(":/fonts/LICENSE-Hack.md"))
                     && QFile::exists(QStringLiteral(":/fonts/LICENSE-WenYuanFonts.md"));
-                std::fprintf(stderr, "[selftest] fontUniformOk=%d ui=%s/%d terminal=%s mismatches='%s'\n",
+                std::fprintf(stderr, "[selftest] fontUniformOk=%d ui=%s/%d terminal=%s/%d display=%d mismatches='%s'\n",
                              int(fontUniformOk), qPrintable(interfaceInfo.family()), pointSize,
-                             qPrintable(terminalInfo.family()),
+                             qPrintable(terminalInfo.family()), terminalInfo.pointSize(), displaySize,
                              mismatches.join(QStringLiteral(", ")).toUtf8().constData());
                 std::fflush(stderr);
                 passed = passed && fontUniformOk;
@@ -1481,15 +1497,22 @@ int main(int argc, char *argv[])
                     && receiveView && sendInput && noteEdit;
                 if (fontResizeOk) {
                     const int previousSize = fontSize->value();
+                    const int chromeSize = title->font().pointSize();
                     fontSize->setValue(24);
                     QApplication::processEvents();
-                    for (QWidget *widget : {static_cast<QWidget *>(title), static_cast<QWidget *>(txBytes),
-                                            static_cast<QWidget *>(rxBytes), static_cast<QWidget *>(noteEdit),
-                                            static_cast<QWidget *>(openButton), static_cast<QWidget *>(receiveView),
+                    // 「字体大小」只作用于收发正文（Easycom 的 config.font_size）；
+                    // 界面控件固定 12pt，不能被牵连放大。
+                    for (QWidget *widget : {static_cast<QWidget *>(receiveView),
                                             static_cast<QWidget *>(sendInput)}) {
                         fontResizeOk = fontResizeOk && widget->font().pointSize() == 24;
                     }
-                    fontResizeOk = fontResizeOk && openButton->height() >= openButton->fontMetrics().height()
+                    for (QWidget *widget : {static_cast<QWidget *>(title), static_cast<QWidget *>(txBytes),
+                                            static_cast<QWidget *>(noteEdit), static_cast<QWidget *>(title),
+                                            static_cast<QWidget *>(openButton)}) {
+                        fontResizeOk = fontResizeOk && widget->font().pointSize() == chromeSize;
+                    }
+                    fontResizeOk = fontResizeOk && chromeSize == 12
+                        && openButton->height() >= openButton->fontMetrics().height()
                         && openButton->width() >= openButton->fontMetrics().horizontalAdvance(openButton->text())
                         && noteEdit->height() >= noteEdit->fontMetrics().height();
                     fontSize->setValue(previousSize);

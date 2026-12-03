@@ -88,11 +88,12 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
     : QWidget(window), m_window(window), m_compactDialog(compactDialog)
 {
     setObjectName("windowTitleBar");
-    setFixedHeight(34);
+    // 对齐 Easycom config/layout.py：TITLE_BAR_HEIGHT=36，左右边距 6/14，间距 4。
+    setFixedHeight(36);
 
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(10, 0, 0, 0);
-    layout->setSpacing(7);
+    layout->setContentsMargins(6, 0, 14, 0);
+    layout->setSpacing(4);
 
     auto *iconLabel = new QLabel(this);
     iconLabel->setPixmap(QIcon(":/icon/icon.ico").pixmap(18, 18));
@@ -113,8 +114,10 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
                                     QStringLiteral("脚本")}) {
             auto *button = new QToolButton(this);
             button->setObjectName("menuBarButton");
-            // 不带下拉三角：Qt 的菜单指示箭头已由 QSS 的 ::menu-indicator 关掉
-            button->setText(name);
+            // 对齐 Easycom title_bar.py：下拉菜单按钮文案带 ▾（Qt 原生箭头由 QSS 隐藏）。
+            // 「脚本」直接打开窗口、没有菜单，按界面习惯保持纯文字，避免出现点不开的假箭头。
+            const bool opensMenu = name != QStringLiteral("脚本");
+            button->setText(opensMenu ? name + QStringLiteral(" ▾") : name);
             button->setFixedHeight(26);
             button->setToolTip(name);
             layout->addWidget(button);
