@@ -5,12 +5,17 @@ param(
     [switch]$SkipBuild,
     [string]$DeployDirectory,
     [string]$QtRoot = "$env:USERPROFILE\dev\Qt\6.8.3\mingw_64",
-    [string]$MinGwRoot = "$env:USERPROFILE\dev\Qt\Tools\mingw1310_64"
+    [string]$MinGwRoot = "$env:USERPROFILE\dev\Qt\Tools\mingw1310_64",
+    [string]$BuildDirectory
 )
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$BuildDir = Join-Path $ProjectRoot "build"
+$BuildDir = if ($BuildDirectory) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildDirectory)
+} else {
+    Join-Path $ProjectRoot "build"
+}
 $DistDir = Join-Path $ProjectRoot "dist"
 $Compiler = Join-Path $MinGwRoot "bin\g++.exe"
 $DeployTool = Join-Path $QtRoot "bin\windeployqt.exe"
@@ -60,5 +65,16 @@ if ($Deploy) {
     Copy-Item $Executable $DeployedExecutable
     & $DeployTool --release --compiler-runtime --no-translations $DeployedExecutable
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $licenses = Join-Path $DistDir 'licenses'
+    New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+    foreach ($notice in @('assets/fonts/LICENSE-Hack.md',
+                          'assets/fonts/LICENSE-WenYuanFonts.md',
+                          'assets/icons/easycom/LICENSE-Codicons.txt')) {
+        Copy-Item -LiteralPath (Join-Path $ProjectRoot $notice) -Destination $licenses
+    }
+    # 图标来源与逐项映射，随包改名以便与许可证目录并排阅读。
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'assets/icons/easycom/ATTRIBUTION.md') `
+        -Destination (Join-Path $licenses 'Easycom-Codicons-ATTRIBUTION.md')
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'UI_ASSET_NOTICES.md') -Destination $DistDir
     Write-Host "Deployed: $DeployedExecutable"
 }

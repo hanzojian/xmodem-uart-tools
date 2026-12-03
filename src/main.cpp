@@ -8,9 +8,12 @@
 #include <QFile>
 #include <QDir>
 #include <QFont>
+#include <QFontDatabase>
+#include <QGlyphRun>
+#include <QRawFont>
+#include <QTextLayout>
 #include <QSpinBox>
 #include <QImage>
-#include <QPainter>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPixmap>
@@ -1355,7 +1358,7 @@ int main(int argc, char *argv[])
                 std::fflush(stderr);
                 passed = passed && serialWidthOk;
             }
-            // 常用界面控件与计数使用同一套 UI 字体；串口正文保持等宽，两者共享字号。
+            // 常用界面控件与串口正文使用 Easycom 的同一套字体与字号。
             {
                 const QFontInfo interfaceInfo(window.font());
                 const int pointSize = interfaceInfo.pointSize();
@@ -1398,51 +1401,62 @@ int main(int argc, char *argv[])
                 checkFont(QStringLiteral("openButton"), openButton, interfaceInfo);
                 const QFontInfo terminalInfo(receiveView ? receiveView->font() : window.font());
                 checkFont(QStringLiteral("sendInput"), sendInput, terminalInfo);
+                const QString hack = QStringLiteral("Hack");
+                const QString wenYuan = QStringLiteral("WenYuan Serif SC");
+                const QStringList easycomFamilies{hack, wenYuan};
                 const bool fontUniformOk = mismatches.isEmpty() && receiveView
-                    && terminalInfo.fixedPitch() && terminalInfo.pointSize() == pointSize;
+                    && interfaceInfo.family() == hack && terminalInfo.family() == hack
+                    && terminalInfo.fixedPitch() && terminalInfo.pointSize() == pointSize
+                    && window.font().families() == easycomFamilies
+                    && receiveView->font().families() == easycomFamilies
+                    && QFile::exists(QStringLiteral(":/fonts/LICENSE-Hack.md"))
+                    && QFile::exists(QStringLiteral(":/fonts/LICENSE-WenYuanFonts.md"));
                 std::fprintf(stderr, "[selftest] fontUniformOk=%d ui=%s/%d terminal=%s mismatches='%s'\n",
                              int(fontUniformOk), qPrintable(interfaceInfo.family()), pointSize,
                              qPrintable(terminalInfo.family()),
                              mismatches.join(QStringLiteral(", ")).toUtf8().constData());
                 std::fflush(stderr);
                 passed = passed && fontUniformOk;
-                // 比较真实字重下的中文渲染，避免控件只报告同一字族却显示出不同字形。
-                const auto renderCjk = [](const QFont &font) {
-                    QImage image(180, 44, QImage::Format_ARGB32_Premultiplied);
-                    image.fill(Qt::black);
-                    QPainter painter(&image);
-                    painter.setFont(font);
-                    painter.setPen(Qt::white);
-                    painter.drawText(QRect(0, 0, 180, 44), Qt::AlignCenter, QStringLiteral("串口号"));
-                    painter.end();
-                    return image;
-                };
-                const QImage referenceCjk = renderCjk(window.font());
+                // Verify the faces Qt actually selects for mixed Latin/Han, not just QFont metadata.
                 QStringList cjkMismatches;
+                const auto checkGlyphRuns = [&](const QString &name, const QFont &font) {
+                    const QString sample = QStringLiteral("A串口号Z");
+                    QTextLayout layout(sample, font);
+                    layout.beginLayout();
+                    layout.createLine().setLineWidth(1000);
+                    layout.endLayout();
+                    QStringList actualFamilies(sample.size(), QStringLiteral("missing"));
+                    for (const QGlyphRun &run : layout.glyphRuns(
+                             0, sample.size(), QTextLayout::RetrieveGlyphIndexes
+                                 | QTextLayout::RetrieveStringIndexes)) {
+                        const auto glyphs = run.glyphIndexes();
+                        const auto indexes = run.stringIndexes();
+                        for (qsizetype i = 0; i < qMin(glyphs.size(), indexes.size()); ++i) {
+                            if (glyphs.at(i) != 0 && indexes.at(i) >= 0 && indexes.at(i) < sample.size()) {
+                                actualFamilies[indexes.at(i)] = run.rawFont().familyName();
+                            }
+                        }
+                    }
+                    if (actualFamilies != QStringList{hack, wenYuan, wenYuan, wenYuan, hack}) {
+                        cjkMismatches.append(QStringLiteral("%1=%2").arg(
+                            name, actualFamilies.join(QLatin1Char('/'))));
+                    }
+                };
                 const auto checkCjk = [&](const QString &name, QWidget *widget) {
                     if (widget == nullptr) {
                         cjkMismatches.append(name + QStringLiteral(" missing"));
                         return;
                     }
-                    const QImage image = renderCjk(widget->font());
-                    int diff = 0;
-                    for (int y = 0; y < image.height(); ++y) {
-                        for (int x = 0; x < image.width(); ++x) {
-                            if (image.pixel(x, y) != referenceCjk.pixel(x, y)) {
-                                ++diff;
-                            }
-                        }
-                    }
-                    if (diff != 0) {
-                        cjkMismatches.append(QStringLiteral("%1(weight=%2) diff=%3")
-                                                 .arg(name).arg(widget->font().weight()).arg(diff));
-                    }
+                    checkGlyphRuns(name, widget->font());
                 };
+                checkCjk(QStringLiteral("window"), &window);
                 checkCjk(QStringLiteral("serialLabel"), serialLabel);
                 checkCjk(QStringLiteral("openButton"), openButton);
                 checkCjk(QStringLiteral("title"), title);
                 checkCjk(QStringLiteral("txBytes"), txBytes);
                 checkCjk(QStringLiteral("rxBytes"), rxBytes);
+                checkCjk(QStringLiteral("receiveView"), receiveView);
+                checkCjk(QStringLiteral("sendInput"), sendInput);
                 for (QPushButton *button : window.findChildren<QPushButton *>()) {
                     const QString text = button->text();
                     if (text == QStringLiteral("DTR") || text == QStringLiteral("RTS")
@@ -1451,7 +1465,12 @@ int main(int argc, char *argv[])
                         checkCjk(text, button);
                     }
                 }
-                const bool cjkFontOk = cjkMismatches.isEmpty();
+                // Exercise a single-family QFont as used by some Qt style/format paths.
+                QFont primaryOnly = window.font();
+                primaryOnly.setFamilies({hack});
+                checkGlyphRuns(QStringLiteral("applicationFallback"), primaryOnly);
+                const bool cjkFontOk = cjkMismatches.isEmpty()
+                    && QFontDatabase::applicationFallbackFontFamilies(QChar::Script_Han).contains(wenYuan);
                 std::fprintf(stderr, "[selftest] cjkFontOk=%d mismatches='%s'\n", int(cjkFontOk),
                              cjkMismatches.join(QStringLiteral(", ")).toUtf8().constData());
                 std::fflush(stderr);

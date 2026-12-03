@@ -126,36 +126,80 @@ void makeLockedCombo(QComboBox *combo)
 // python ReceivePanel.ECHO_NEWLINE_ICON（U+2936，⤶）
 const QString EchoNewlineIcon = QString(QChar(0x2936));
 
-QFont makeInterfaceFont(int pointSize)
+QString loadFontFamily(const QString &resource, const QString &preferredFamily)
 {
-    QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
-#ifdef Q_OS_WIN
-    const QString cjkFamily = QStringLiteral("Microsoft YaHei UI");
-    if (QFontDatabase::hasFamily(cjkFamily)) {
-        font.setFamily(cjkFamily);
+    const int id = QFontDatabase::addApplicationFont(resource);
+    if (id >= 0) {
+        const QStringList families = QFontDatabase::applicationFontFamilies(id);
+        for (const QString &family : families) {
+            if (family.compare(preferredFamily, Qt::CaseInsensitive) == 0) {
+                return family;
+            }
+        }
+        if (!families.isEmpty()) {
+            return families.first();
+        }
     }
+    // Allow an installed copy to substitute for an unreadable bundled face.
+    return QFontDatabase::hasFamily(preferredFamily) ? preferredFamily : QString();
+}
+
+const QStringList &easycomFontFamilies()
+{
+    static const QStringList families = [] {
+        const QString hack = loadFontFamily(QStringLiteral(":/fonts/Hack-Regular.ttf"),
+                                            QStringLiteral("Hack"));
+        const QString wenYuan = loadFontFamily(QStringLiteral(":/fonts/WenYuanSerifSC-Regular.ttf"),
+                                               QStringLiteral("WenYuan Serif SC"));
+        if (!wenYuan.isEmpty()) {
+            // Keep Han fallback consistent even on Qt paths that carry only the primary family.
+            QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, wenYuan);
+        }
+        return QStringList{hack, wenYuan};
+    }();
+    return families;
+}
+
+QFont makeEasycomFont(int pointSize, bool terminal)
+{
+    const QStringList &easycom = easycomFontFamilies();
+    QFont font;
+    QStringList families;
+    if (!easycom.at(0).isEmpty()) {
+        families.append(easycom.at(0));
+    } else {
+        font = QFontDatabase::systemFont(terminal ? QFontDatabase::FixedFont
+                                                  : QFontDatabase::GeneralFont);
+#ifdef Q_OS_WIN
+        const QString platformFamily = terminal ? QStringLiteral("Consolas")
+                                                : QStringLiteral("Microsoft YaHei UI");
+        if (QFontDatabase::hasFamily(platformFamily)) {
+            font.setFamily(platformFamily);
+        }
 #endif
+        families = font.families();
+    }
+    if (!easycom.at(1).isEmpty() && !families.contains(easycom.at(1))) {
+        families.append(easycom.at(1));
+    }
+    if (!families.isEmpty()) {
+        font.setFamilies(families);
+    }
     font.setPointSize(pointSize);
+    if (!easycom.at(0).isEmpty() || terminal) {
+        font.setStyleHint(QFont::Monospace);
+    }
     return font;
 }
 
-// 只有串口正文和命令输入使用等宽字体；界面标签与表单统一使用 UI 字体。
+QFont makeInterfaceFont(int pointSize)
+{
+    return makeEasycomFont(pointSize, false);
+}
+
 QFont makeDisplayFont(int pointSize)
 {
-    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-#ifdef Q_OS_WIN
-    const QString terminalFamily = QStringLiteral("Consolas");
-    if (QFontDatabase::hasFamily(terminalFamily)) {
-        font.setFamily(terminalFamily);
-    }
-    const QString uiFamily = makeInterfaceFont(pointSize).family();
-    if (!uiFamily.isEmpty() && uiFamily != font.family()) {
-        font.setFamilies({font.family(), uiFamily});
-    }
-#endif
-    font.setPointSize(pointSize);
-    font.setStyleHint(QFont::Monospace);
-    return font;
+    return makeEasycomFont(pointSize, true);
 }
 
 // 检索栏统一高度：python search_h = int(1.8 * QFontMetrics(显示字体 11pt).lineSpacing())，

@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/fonts">
+        <file alias="Hack-Regular.ttf">../assets/fonts/Hack-Regular.ttf</file>
+        <file alias="WenYuanSerifSC-Regular.ttf">../assets/fonts/WenYuanSerifSC-Regular.ttf</file>
+        <file alias="LICENSE-Hack.md">../assets/fonts/LICENSE-Hack.md</file>
+        <file alias="LICENSE-WenYuanFonts.md">../assets/fonts/LICENSE-WenYuanFonts.md</file>
+    </qresource>
+</RCC>

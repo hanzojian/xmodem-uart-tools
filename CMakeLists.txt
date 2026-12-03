@@ -57,7 +57,11 @@ set(UART_TOOL_SOURCES
     src/xmodemsession.h
 )
 
-qt_add_executable(XmodemUartTools WIN32 src/main.cpp ${UART_TOOL_SOURCES})
+# 内置字体约 15 MB，走 --binary 资源编译；放进普通 qrc 会先展开成上百 MB 的 C++ 源文件。
+set(UART_TOOL_FONT_RESOURCES src/fonts.qrc)
+qt_add_big_resources(UART_TOOL_FONT_RESOURCES src/fonts.qrc)
+
+qt_add_executable(XmodemUartTools WIN32 src/main.cpp ${UART_TOOL_SOURCES} ${UART_TOOL_FONT_RESOURCES})
 target_link_libraries(XmodemUartTools PRIVATE
     Qt6::Core
     Qt6::Widgets
@@ -112,6 +116,7 @@ if(BUILD_TESTING)
     target_link_libraries(uart-tool-core-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort)
     add_test(NAME uart-tool-core-tests COMMAND uart-tool-core-tests)
     qt_add_executable(uart-tool-receive-tests tests/receive_tests.cpp tests/feature_tests.cpp tests/ansi_tests.cpp tests/xmodem_tests.cpp ${UART_TOOL_SOURCES})
+    target_sources(uart-tool-receive-tests PRIVATE ${UART_TOOL_FONT_RESOURCES})
     target_include_directories(uart-tool-receive-tests PRIVATE src)
     target_link_libraries(uart-tool-receive-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort)
     target_compile_definitions(uart-tool-receive-tests PRIVATE APP_VERSION="${PROJECT_VERSION}")
