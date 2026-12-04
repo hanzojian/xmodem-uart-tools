@@ -1,6 +1,6 @@
 <RCC>
     <qresource prefix="/">
-        <file alias="icon/icon.ico">../assets/app.ico</file>
+        <file alias="icon/app-easycom.ico">../assets/app.ico</file>
         <file alias="icons/clear.png">../assets/icons/easycom/clear.png</file>
         <file alias="icons/save.png">../assets/icons/easycom/save.png</file>
         <file alias="icons/auto-save.png">../assets/icons/auto-save.png</file>

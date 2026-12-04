@@ -228,6 +228,8 @@ private:
     // 串口关闭/恢复默认失败时等待线程结束后继续（对齐 python _finish_lifecycle_transition）
     void finishLifecycleTransition();
     void onAbout();
+    // 关于 → 检查更新：后台查询 GitHub Releases，确认后下载校验并交给安装助手
+    void onCheckUpdates();
     void showFirstUseNoticeIfNeeded();
     void setKeepAwake(bool enabled);
     void onScrollModeChanged(const QString &mode);

@@ -2,7 +2,8 @@
 param(
     [switch]$SkipBuild,
     [string]$QtRoot,
-    [string]$MinGwRoot
+    [string]$MinGwRoot,
+    [string]$BuildDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,7 @@ try {
     $options = @{Deploy = $true; SkipBuild = $SkipBuild; DeployDirectory = $payload}
     if ($QtRoot) { $options.QtRoot = $QtRoot }
     if ($MinGwRoot) { $options.MinGwRoot = $MinGwRoot }
+    if ($BuildDirectory) { $options.BuildDirectory = $BuildDirectory }
     & (Join-Path $ProjectRoot 'build.ps1') @options
     $exe = Get-Item -LiteralPath (Join-Path $payload 'uart-tool-cpp.exe')
     if ($exe.VersionInfo.FileVersion -ne "$version.0") {
@@ -36,6 +38,7 @@ try {
     foreach ($doc in @('README.md', 'RELEASE_CHECKLIST.md')) {
         Copy-Item -LiteralPath (Join-Path $ProjectRoot $doc) -Destination $payload
     }
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'LICENSE') -Destination (Join-Path $payload 'LICENSE.txt')
     $examples = Join-Path $payload 'examples'
     New-Item -ItemType Directory -Path $examples | Out-Null
     $wifiSample = Join-Path $ProjectRoot 'examples/wifi_sta_ap_stress.py'

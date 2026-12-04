@@ -96,7 +96,8 @@ WindowTitleBar::WindowTitleBar(QWidget *window, const QString &title, bool compa
     layout->setSpacing(4);
 
     auto *iconLabel = new QLabel(this);
-    iconLabel->setPixmap(QIcon(":/icon/icon.ico").pixmap(18, 18));
+    iconLabel->setObjectName("windowTitleIcon");
+    iconLabel->setPixmap(QIcon(":/icon/app-easycom.ico").pixmap(QSize(18, 18), devicePixelRatioF()));
     iconLabel->setFixedSize(18, 18);
     iconLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     layout->addWidget(iconLabel);

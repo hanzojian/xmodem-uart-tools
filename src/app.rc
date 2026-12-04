@@ -1,5 +1,5 @@
-// Windows 可执行文件图标：资源管理器/任务栏显示的就是这个。
-// 运行时窗口与标题栏图标走 qrc 里的 icon/icon.ico（见 MainWindow::setWindowIcon）。
+// Windows 可执行文件图标：资源管理器读取这里嵌入的 ICO；构建系统显式跟踪该文件。
+// 运行时窗口与标题栏图标走 qrc 里的 icon/app-easycom.ico（见 MainWindow::setWindowIcon）。
 IDI_APP_ICON ICON DISCARDABLE "../assets/app.ico"
 
 // 应用程序清单：1 是 RT_MANIFEST 资源 ID（进程级清单必须是 1），24 是 RT_MANIFEST 类型。
@@ -12,8 +12,8 @@ IDI_APP_ICON ICON DISCARDABLE "../assets/app.ico"
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    0,2,21,0
- PRODUCTVERSION 0,2,21,0
+ FILEVERSION    0,2,22,0
+ PRODUCTVERSION 0,2,22,0
  FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
  FILEFLAGS      0x0L
  FILEOS         VOS_NT_WINDOWS32
@@ -26,20 +26,20 @@ BEGIN
         BLOCK "080404B0"
         BEGIN
             VALUE "FileDescription",  "串口调试工具 (C++/Qt)"
-            VALUE "FileVersion",      "0.2.21.0"
+            VALUE "FileVersion",      "0.2.23.0"
             VALUE "InternalName",     "uart-tool-cpp"
             VALUE "OriginalFilename", "uart-tool-cpp.exe"
             VALUE "ProductName",      "XMODEM UART Tools"
-            VALUE "ProductVersion",   "0.2.21.0"
+            VALUE "ProductVersion",   "0.2.23.0"
         END
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription",  "UART Debug Tool (C++/Qt)"
-            VALUE "FileVersion",      "0.2.21.0"
+            VALUE "FileVersion",      "0.2.23.0"
             VALUE "InternalName",     "uart-tool-cpp"
             VALUE "OriginalFilename", "uart-tool-cpp.exe"
             VALUE "ProductName",      "XMODEM UART Tools"
-            VALUE "ProductVersion",   "0.2.21.0"
+            VALUE "ProductVersion",   "0.2.23.0"
         END
     END
     BLOCK "VarFileInfo"

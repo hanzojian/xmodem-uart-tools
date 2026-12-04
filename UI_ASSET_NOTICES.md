@@ -4,6 +4,7 @@
 
 | 素材 | 来源及许可 | 仓库内的完整声明 |
 | --- | --- | --- |
+| 应用图标 `assets/app.ico` | 取自 Easycom，MIT 许可 | [LICENSE-Easycom.txt](assets/icons/easycom/LICENSE-Easycom.txt) |
 | 深色工具栏图标 | Microsoft 与 VS Code Codicons 贡献者，CC BY 4.0；Easycom 负责深色重配色及 PNG 栅格化 | [LICENSE-Codicons.txt](assets/icons/easycom/LICENSE-Codicons.txt)、[逐项来源映射](assets/icons/easycom/ATTRIBUTION.md) |
 | Hack Regular | Source Foundry Authors，Hack 字体许可证及其上游声明 | [LICENSE-Hack.md](assets/fonts/LICENSE-Hack.md) |
 | WenYuan Serif SC Regular（文渊宋体） | Takushun Wu 及上游贡献者，SIL Open Font License 1.1 | [LICENSE-WenYuanFonts.md](assets/fonts/LICENSE-WenYuanFonts.md) |

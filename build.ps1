@@ -69,7 +69,8 @@ if ($Deploy) {
     New-Item -ItemType Directory -Path $licenses -Force | Out-Null
     foreach ($notice in @('assets/fonts/LICENSE-Hack.md',
                           'assets/fonts/LICENSE-WenYuanFonts.md',
-                          'assets/icons/easycom/LICENSE-Codicons.txt')) {
+                          'assets/icons/easycom/LICENSE-Codicons.txt',
+                          'assets/icons/easycom/LICENSE-Easycom.txt')) {
         Copy-Item -LiteralPath (Join-Path $ProjectRoot $notice) -Destination $licenses
     }
     # 图标来源与逐项映射，随包改名以便与许可证目录并排阅读。

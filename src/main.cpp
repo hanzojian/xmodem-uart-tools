@@ -6,6 +6,8 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QSaveFile>
+#include <QRegularExpression>
 #include <QDir>
 #include <QFont>
 #include <QFontDatabase>
@@ -49,6 +51,9 @@
 #include "mainwindow.h"
 #include "serialcontroller.h"
 #include "terminalview.h"
+#include "updateinstall.h"
+#include "updater.h"
+#include "updateversion.h"
 #include "xmodemsession.h"
 
 #ifdef Q_OS_WIN
@@ -414,8 +419,59 @@ int main(int argc, char *argv[])
         return exitCode;
     }
 
+    // 安全的离线网络联调：只检查并下载到指定文件，不触碰任何已安装目录。
+    // 用法：--update-download-test owner/repo http://127.0.0.1:PORT C:/temp/update.zip [current-version]
+    const int updateTestIndex = arguments.indexOf(QStringLiteral("--update-download-test"));
+    if (updateTestIndex >= 0) {
+        if (updateTestIndex + 3 >= arguments.size()) {
+            std::fprintf(stderr, "Usage: uart-tool-cpp --update-download-test <owner/repo> <http://127.0.0.1:port> <target.zip> [version]\n");
+            return 2;
+        }
+        const QString repository = arguments.at(updateTestIndex + 1);
+        const QUrl origin(arguments.at(updateTestIndex + 2));
+        const QString target = arguments.at(updateTestIndex + 3);
+        const QString current = updateTestIndex + 4 < arguments.size()
+            ? arguments.at(updateTestIndex + 4) : QStringLiteral("0.0.0");
+        int exitCode = 9;
+        Updater updater;
+        QObject::connect(&updater, &Updater::checkFailed, [&](const QString &message) {
+            std::fprintf(stderr, "[update] check failed: %s\n", qPrintable(message)); exitCode = 3; QCoreApplication::quit();
+        });
+        QObject::connect(&updater, &Updater::upToDate, [&](const QString &version) {
+            std::fprintf(stderr, "[update] already up to date: %s\n", qPrintable(version)); exitCode = 0; QCoreApplication::quit();
+        });
+        QObject::connect(&updater, &Updater::updateAvailable, [&](const UpdateRelease &release) {
+            std::fprintf(stderr, "[update] available v%s size=%lld\n", qPrintable(release.version), static_cast<long long>(release.size));
+            updater.download(release, target);
+        });
+        QObject::connect(&updater, &Updater::downloadFailed, [&](const QString &message) {
+            std::fprintf(stderr, "[update] download failed: %s\n", qPrintable(message)); exitCode = 4; QCoreApplication::quit();
+        });
+        QObject::connect(&updater, &Updater::downloadFinished, [&](const QString &zip) {
+            std::fprintf(stderr, "[update] downloaded and verified: %s\n", qPrintable(zip)); exitCode = 0; QCoreApplication::quit();
+        });
+        QTimer::singleShot(120000, &application, [&]() { exitCode = 7; QCoreApplication::quit(); });
+        updater.checkLatest(repository, current, origin);
+        application.exec();
+        return exitCode;
+    }
+
     MainWindow window;
     window.show();
+
+    const int readyIndex = arguments.indexOf(QStringLiteral("--ota-ready"));
+    if (readyIndex >= 0) {
+        if (readyIndex + 2 >= arguments.size()) return 10;
+        const QString marker = arguments.at(readyIndex + 1);
+        const QString token = arguments.at(readyIndex + 2);
+        static const QRegularExpression tokenPattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+        if (!QFileInfo(marker).isAbsolute() || !tokenPattern.match(token).hasMatch()) return 10;
+        // MainWindow is constructed and show() has returned. Avoid processEvents here:
+        // first-run dialogs are modal and must not block the helper acknowledgement.
+        QSaveFile ready(marker);
+        if (!ready.open(QIODevice::WriteOnly)
+            || ready.write(token.toLatin1()) != 32 || !ready.commit()) return 11;
+    }
 
     // 对齐 python main.py 的 check_diagnostics：写盘失败只提示一次，串口仍可使用
     {
@@ -1296,7 +1352,26 @@ int main(int argc, char *argv[])
                 std::fflush(stderr);
                 passed = passed && scriptFontOk;
             }
-            // 回归防护：波特率下拉必须可编辑（支持 1500000 等自定义值）且带 1~9999999 校验
+            // 回归防护：检查实际标题栏 pixmap 和窗口图标，不能只验证 EXE 的原生图标。
+            {
+                const auto hasEasycomBlue = [](const QImage &image) {
+                    int bluePixels = 0;
+                    for (int y = 0; y < image.height(); ++y) {
+                        for (int x = 0; x < image.width(); ++x) {
+                            const QColor c = image.pixelColor(x, y);
+                            bluePixels += c.alpha() > 220 && c.red() < 70
+                                && c.green() > 90 && c.green() < 175 && c.blue() > 210;
+                        }
+                    }
+                    return !image.isNull() && bluePixels > image.width() * image.height() / 4;
+                };
+                auto *titleIcon = window.findChild<QLabel *>(QStringLiteral("windowTitleIcon"));
+                const bool appIconOk = titleIcon && hasEasycomBlue(titleIcon->pixmap().toImage())
+                    && hasEasycomBlue(window.windowIcon().pixmap(32, 32).toImage());
+                std::fprintf(stderr, "[selftest] appIconOk=%d\n", int(appIconOk));
+                passed = passed && appIconOk;
+            }
+            // 回归防护：波特率下拉必须可编辑，且七位数字实际完整显示。
             {
                 auto *baudCombo = window.findChild<QComboBox *>("baudCombo");
                 bool baudOk = baudCombo != nullptr && baudCombo->isEditable()
@@ -1307,9 +1382,23 @@ int main(int argc, char *argv[])
                     && baudCombo->findText(QStringLiteral("1500000")) >= 0;
                 if (baudOk) {
                     const QString original = baudCombo->currentText();
-                    baudCombo->setCurrentText(QStringLiteral("1500000"));
-                    QApplication::processEvents();
-                    baudOk = baudCombo->currentText() == QStringLiteral("1500000");
+                    auto *edit = baudCombo->lineEdit();
+                    for (const QString &value : {QStringLiteral("1500000"), QStringLiteral("9999999")}) {
+                        baudCombo->setCurrentText(value);
+                        edit->setCursorPosition(0);
+                        QApplication::processEvents();
+                        const int startX = edit->inputMethodQuery(Qt::ImCursorRectangle).toRect().x();
+                        edit->setCursorPosition(value.size());
+                        QApplication::processEvents();
+                        const int endX = edit->inputMethodQuery(Qt::ImCursorRectangle).toRect().x();
+                        const int advance = edit->fontMetrics().horizontalAdvance(value);
+                        // Qt 的输入法光标矩形在插入点左右各多留几像素，左端可以是负数。
+                        baudOk = baudOk && baudCombo->currentText() == value
+                            && edit->width() >= advance + 14 && endX < edit->width()
+                            && qAbs(endX - startX - advance) <= 2;
+                        std::fprintf(stderr, "[selftest] baudDisplay=%s editW=%d start=%d end=%d advance=%d\n",
+                                     qPrintable(value), edit->width(), startX, endX, advance);
+                    }
                     baudCombo->setCurrentText(original);
                     QApplication::processEvents();
                 }
@@ -1341,7 +1430,7 @@ int main(int argc, char *argv[])
                 std::fflush(stderr);
                 passed = passed && emojiButtonsOk;
             }
-            // 回归防护：串口行控件宽度须为 fontMetrics("W") * 8（对齐 python SerialConfigPanel）
+            // 回归防护：字段仍保持等宽对齐，且不得窄于 Easycom 的 8 个 W 基准。
             {
                 auto *portCombo = window.findChild<QComboBox *>(QStringLiteral("portCombo"));
                 auto *noteEdit = window.findChild<QLineEdit *>(QStringLiteral("noteEdit"));
@@ -1357,9 +1446,9 @@ int main(int argc, char *argv[])
                 const int serialExpectedWidth = pythonBasisWidth(portCombo);
                 const bool serialWidthOk = portCombo != nullptr && baudCombo != nullptr
                     && noteEdit != nullptr && serialExpectedWidth > 0
-                    && portCombo->width() == serialExpectedWidth
-                    && baudCombo->width() == serialExpectedWidth
-                    && noteEdit->width() == serialExpectedWidth;
+                    && portCombo->width() >= serialExpectedWidth
+                    && baudCombo->width() == portCombo->width()
+                    && noteEdit->width() == portCombo->width();
                 std::fprintf(stderr,
                              "[selftest] serialWidthOk=%d port=%d baud=%d note=%d expected=%d\n",
                              int(serialWidthOk), portCombo ? portCombo->width() : -1,

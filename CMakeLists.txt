@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(XmodemUartTools VERSION 0.2.21 LANGUAGES CXX)
+project(XmodemUartTools VERSION 0.2.23 LANGUAGES CXX)
 
 include(CTest)
 
@@ -12,9 +12,13 @@ set(CMAKE_AUTORCC ON)
 if(WIN32)
     # app.rc 以 UTF-8 保存（含中文版本信息），windres 默认按系统 ANSI 代码页解析会把中文变成乱码
     set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} --codepage=65001")
+    # windres 不会为 ICON/清单自动生成文件依赖；显式跟踪，避免增量构建继续链接旧图标。
+    set_property(SOURCE src/app.rc APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest")
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets SerialPort)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets SerialPort Network)
 
 set(UART_TOOL_SOURCES
     src/app.rc
@@ -49,6 +53,12 @@ set(UART_TOOL_SOURCES
     src/terminalview.h
     src/themeddialog.cpp
     src/themeddialog.h
+    src/updateinstall.cpp
+    src/updateinstall.h
+    src/updater.cpp
+    src/updater.h
+    src/updateversion.cpp
+    src/updateversion.h
     src/windowtitlebar.cpp
     src/windowtitlebar.h
     src/xmodemdialog.cpp
@@ -67,6 +77,7 @@ target_link_libraries(XmodemUartTools PRIVATE
     Qt6::Widgets
     Qt6::SerialPort
     Qt6::Gui
+    Qt6::Network
 )
 
 # 自检用 DwmGetWindowAttribute 断言「窗口没有可见的非客户区边框」（顶部白边回归防护）
@@ -111,6 +122,8 @@ if(BUILD_TESTING)
         src/terminalview.h
         src/xmodemsession.cpp
         src/xmodemsession.h
+        src/updateversion.cpp
+        src/updateversion.h
     )
     target_include_directories(uart-tool-core-tests PRIVATE src)
     target_link_libraries(uart-tool-core-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort)
@@ -118,7 +131,7 @@ if(BUILD_TESTING)
     qt_add_executable(uart-tool-receive-tests tests/receive_tests.cpp tests/feature_tests.cpp tests/ansi_tests.cpp tests/xmodem_tests.cpp ${UART_TOOL_SOURCES})
     target_sources(uart-tool-receive-tests PRIVATE ${UART_TOOL_FONT_RESOURCES})
     target_include_directories(uart-tool-receive-tests PRIVATE src)
-    target_link_libraries(uart-tool-receive-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort)
+    target_link_libraries(uart-tool-receive-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort Qt6::Network)
     target_compile_definitions(uart-tool-receive-tests PRIVATE APP_VERSION="${PROJECT_VERSION}")
     if(WIN32)
         target_link_libraries(uart-tool-receive-tests PRIVATE dwmapi)
