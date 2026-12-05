@@ -18,7 +18,7 @@ if(WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest")
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets SerialPort Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets SerialPort)
 
 set(UART_TOOL_SOURCES
     src/app.rc
@@ -53,12 +53,6 @@ set(UART_TOOL_SOURCES
     src/terminalview.h
     src/themeddialog.cpp
     src/themeddialog.h
-    src/updateinstall.cpp
-    src/updateinstall.h
-    src/updater.cpp
-    src/updater.h
-    src/updateversion.cpp
-    src/updateversion.h
     src/windowtitlebar.cpp
     src/windowtitlebar.h
     src/xmodemdialog.cpp
@@ -77,7 +71,6 @@ target_link_libraries(XmodemUartTools PRIVATE
     Qt6::Widgets
     Qt6::SerialPort
     Qt6::Gui
-    Qt6::Network
 )
 
 # 自检用 DwmGetWindowAttribute 断言「窗口没有可见的非客户区边框」（顶部白边回归防护）
@@ -122,8 +115,6 @@ if(BUILD_TESTING)
         src/terminalview.h
         src/xmodemsession.cpp
         src/xmodemsession.h
-        src/updateversion.cpp
-        src/updateversion.h
     )
     target_include_directories(uart-tool-core-tests PRIVATE src)
     target_link_libraries(uart-tool-core-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort)
@@ -131,7 +122,7 @@ if(BUILD_TESTING)
     qt_add_executable(uart-tool-receive-tests tests/receive_tests.cpp tests/feature_tests.cpp tests/ansi_tests.cpp tests/xmodem_tests.cpp ${UART_TOOL_SOURCES})
     target_sources(uart-tool-receive-tests PRIVATE ${UART_TOOL_FONT_RESOURCES})
     target_include_directories(uart-tool-receive-tests PRIVATE src)
-    target_link_libraries(uart-tool-receive-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort Qt6::Network)
+    target_link_libraries(uart-tool-receive-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::SerialPort)
     target_compile_definitions(uart-tool-receive-tests PRIVATE APP_VERSION="${PROJECT_VERSION}")
     if(WIN32)
         target_link_libraries(uart-tool-receive-tests PRIVATE dwmapi)

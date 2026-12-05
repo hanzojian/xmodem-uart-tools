@@ -4,7 +4,6 @@
 #include "serialcontroller.h"
 #include "terminalview.h"
 #include "xmodemsession.h"
-#include "updateversion.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -391,39 +390,6 @@ int main(int argc, char *argv[])
         SerialController serial;
         if (!check(!serial.setBaudRate(4000000),
                    "baud-rate change should fail while the serial port is closed")) {
-            return 1;
-        }
-    }
-
-    {
-        // 在线升级的版本比较与附件命名
-        int parts[3] = {0, 0, 0};
-        if (!check(UpdateVersion::parse(QStringLiteral("1.10"), parts) && parts[0] == 1
-                       && parts[1] == 10 && parts[2] == 0,
-                   "version 1.10 should parse as 1.10.0")) {
-            return 1;
-        }
-        if (!check(!UpdateVersion::parse(QStringLiteral("1.2.3.4"), parts)
-                       && !UpdateVersion::parse(QStringLiteral("1."), parts)
-                       && !UpdateVersion::parse(QStringLiteral("v1.2"), parts),
-                   "malformed versions must be rejected")) {
-            return 1;
-        }
-        if (!check(UpdateVersion::isNewer(QStringLiteral("1.10"), QStringLiteral("1.9"))
-                       && UpdateVersion::isNewer(QStringLiteral("0.2.22"), QStringLiteral("0.2.21"))
-                       && !UpdateVersion::isNewer(QStringLiteral("0.2.21"), QStringLiteral("0.2.21"))
-                       && !UpdateVersion::isNewer(QStringLiteral("0.2.20"), QStringLiteral("0.2.21")),
-                   "version comparison must order numerically")) {
-            return 1;
-        }
-        if (!check(UpdateVersion::normalizeTag(QStringLiteral("v0.2.22")) == QStringLiteral("0.2.22")
-                       && UpdateVersion::normalizeTag(QStringLiteral("0.2.22")) == QStringLiteral("0.2.22"),
-                   "release tags should normalize by dropping the leading v")) {
-            return 1;
-        }
-        if (!check(UpdateVersion::releaseAssetName(QStringLiteral("0.2.22"))
-                       == QStringLiteral("uart-tool-cpp-v0.2.22.zip"),
-                   "asset name must match release.ps1 output")) {
             return 1;
         }
     }

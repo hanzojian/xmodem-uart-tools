@@ -10,9 +10,6 @@
 #include "sendinputedit.h"
 #include "terminalview.h"
 #include "themeddialog.h"
-#include "updateinstall.h"
-#include "updater.h"
-#include "updateversion.h"
 #include "windowtitlebar.h"
 #include "xmodemdialog.h"
 #include "xmodemsession.h"
@@ -76,9 +73,6 @@
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QTextStream>
-#include <QLocale>
-#include <QProgressBar>
-#include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -1583,7 +1577,6 @@ void MainWindow::buildMenus()
     m_titleBar->setMenuForButton(QStringLiteral("设置"), settingsMenu);
 
     auto *aboutMenu = new QMenu(this);
-    aboutMenu->addAction(QStringLiteral("检查更新…"), this, &MainWindow::onCheckUpdates);
     aboutMenu->addAction(QStringLiteral("关于"), this, &MainWindow::onAbout);
     m_titleBar->setMenuForButton(QStringLiteral("关于"), aboutMenu);
 
@@ -2175,137 +2168,6 @@ void MainWindow::onAbout()
     auto *closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
     connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
     layout->addWidget(closeButton, 0, Qt::AlignRight);
-    dialog.exec();
-}
-
-void MainWindow::onCheckUpdates()
-{
-    const QString repository = QStringLiteral("hanzojian/xmodem-uart-tools");
-    QTemporaryDir downloadDir;
-    UpdateRelease selectedRelease;
-    QString verifiedZip;
-    ThemedDialog dialog(this, QStringLiteral("检查更新"));
-    dialog.setMinimumWidth(560);
-    auto *layout = dialog.contentLayout();
-    auto *status = new QLabel(QStringLiteral("正在检查 GitHub 上的最新版本…"), &dialog);
-    status->setWordWrap(true);
-    auto *notes = new QLabel(&dialog);
-    notes->setWordWrap(true);
-    notes->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    notes->hide();
-    auto *progress = new QProgressBar(&dialog);
-    progress->setRange(0, 100);
-    progress->hide();
-    auto *actionButton = new QPushButton(QStringLiteral("下载更新"), &dialog);
-    actionButton->hide();
-    auto *installButton = new QPushButton(QStringLiteral("安装并重启"), &dialog);
-    installButton->hide();
-    auto *closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
-
-    layout->addWidget(status);
-    layout->addWidget(notes, 1);
-    layout->addWidget(progress);
-    auto *buttons = new QHBoxLayout;
-    buttons->addStretch();
-    buttons->addWidget(actionButton);
-    buttons->addWidget(installButton);
-    buttons->addWidget(closeButton);
-    layout->addLayout(buttons);
-    connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::reject);
-
-    auto *updater = new Updater(this);
-    connect(&dialog, &QDialog::finished, updater, &QObject::deleteLater);
-
-    connect(updater, &Updater::checkFailed, &dialog, [status](const QString &message) {
-        status->setText(message);
-    });
-    connect(updater, &Updater::upToDate, &dialog, [status](const QString &version) {
-        status->setText(QStringLiteral("已是最新版本 V%1。").arg(version));
-    });
-    connect(updater, &Updater::updateAvailable, &dialog,
-            [status, notes, actionButton, updater, progress, &selectedRelease, &downloadDir](const UpdateRelease &release) {
-                selectedRelease = release;
-                status->setText(QStringLiteral("发现新版本 V%1（当前 V%2），安装包 %3。")
-                                    .arg(release.version, QStringLiteral(APP_VERSION),
-                                         QLocale().formattedDataSize(release.size)));
-                QString body = release.notes;
-                if (body.size() > 2000) {
-                    body = body.left(2000) + QStringLiteral("\n…");
-                }
-                notes->setText(body.isEmpty() ? QStringLiteral("（该版本没有发布说明）") : body);
-                notes->show();
-                actionButton->show();
-                connect(actionButton, &QPushButton::clicked, updater,
-                        [updater, release, status, actionButton, progress, &downloadDir]() {
-                            if (!downloadDir.isValid()) {
-                                status->setText(QStringLiteral("无法创建安全的临时下载目录。"));
-                                return;
-                            }
-                            actionButton->setEnabled(false);
-                            progress->show();
-                            status->setText(QStringLiteral("正在下载 V%1…").arg(release.version));
-                            const QString zip = QDir(downloadDir.path())
-                                                    .filePath(UpdateVersion::releaseAssetName(release.version));
-                            updater->download(release, zip);
-                        });
-            });
-    connect(updater, &Updater::downloadProgress, &dialog, [progress, status](qint64 received, qint64 total) {
-        if (total > 0) {
-            progress->setValue(static_cast<int>(received * 100 / total));
-            status->setText(QStringLiteral("正在下载更新… %1 / %2")
-                                .arg(QLocale().formattedDataSize(received),
-                                     QLocale().formattedDataSize(total)));
-        }
-    });
-    connect(updater, &Updater::downloadFailed, &dialog,
-            [status, actionButton, progress](const QString &message) {
-                progress->hide();
-                actionButton->setEnabled(true);
-                status->setText(message);
-            });
-    connect(updater, &Updater::downloadFinished, &dialog,
-            [status, progress, actionButton, installButton, &verifiedZip](const QString &zip) {
-                verifiedZip = zip;
-                progress->setValue(100);
-                progress->hide();
-                actionButton->hide();
-                installButton->show();
-                installButton->setEnabled(true);
-                status->setText(QStringLiteral("V%1 安装包已下载并通过 SHA-256 校验。确认安装后程序将退出并重启。")
-                                    .arg(QFileInfo(zip).fileName()));
-            });
-    connect(installButton, &QPushButton::clicked, &dialog,
-            [this, status, installButton, &dialog, &verifiedZip, &selectedRelease]() {
-                if (verifiedZip.isEmpty()) return;
-                if (m_serial.isOpen() || m_xmodemSession->isBusy()
-                    || (m_autoSendTimer && m_autoSendTimer->isActive())
-                    || (m_pythonScriptDialog && m_pythonScriptDialog->isRunning())) {
-                    status->setText(QStringLiteral("请先断开串口，并停止自动发送、烧录或脚本后再安装。"));
-                    return;
-                }
-                const auto answer = QMessageBox::question(
-                    &dialog, QStringLiteral("确认安装更新"),
-                    QStringLiteral("安装 V%1 并重新启动？\n请先保存工作。安装失败时将尝试恢复旧版本。")
-                        .arg(selectedRelease.version), QMessageBox::Yes | QMessageBox::Cancel,
-                    QMessageBox::Cancel);
-                if (answer != QMessageBox::Yes) return;
-                installButton->setEnabled(false);
-                QString error;
-                QString helperDir;
-                if (!UpdateInstall::launch(verifiedZip, QCoreApplication::applicationDirPath(),
-                                           QStringLiteral("uart-tool-cpp.exe"), selectedRelease.version,
-                                           QString::fromLatin1(selectedRelease.sha256), &error, &helperDir)) {
-                    installButton->setEnabled(true);
-                    status->setText(QStringLiteral("无法开始安装：%1").arg(error));
-                    return;
-                }
-                status->setText(QStringLiteral("正在退出并安装；如启动验证失败会自动回滚。日志：%1")
-                                    .arg(QDir(helperDir).filePath(QStringLiteral("update.log"))));
-                dialog.accept();
-                QTimer::singleShot(0, this, [this]() { close(); });
-            });
-
-    updater->checkLatest(repository, QStringLiteral(APP_VERSION));
     dialog.exec();
 }
 

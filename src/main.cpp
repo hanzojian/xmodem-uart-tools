@@ -6,8 +6,6 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
-#include <QSaveFile>
-#include <QRegularExpression>
 #include <QDir>
 #include <QFont>
 #include <QFontDatabase>
@@ -51,9 +49,6 @@
 #include "mainwindow.h"
 #include "serialcontroller.h"
 #include "terminalview.h"
-#include "updateinstall.h"
-#include "updater.h"
-#include "updateversion.h"
 #include "xmodemsession.h"
 
 #ifdef Q_OS_WIN
@@ -419,59 +414,8 @@ int main(int argc, char *argv[])
         return exitCode;
     }
 
-    // 安全的离线网络联调：只检查并下载到指定文件，不触碰任何已安装目录。
-    // 用法：--update-download-test owner/repo http://127.0.0.1:PORT C:/temp/update.zip [current-version]
-    const int updateTestIndex = arguments.indexOf(QStringLiteral("--update-download-test"));
-    if (updateTestIndex >= 0) {
-        if (updateTestIndex + 3 >= arguments.size()) {
-            std::fprintf(stderr, "Usage: uart-tool-cpp --update-download-test <owner/repo> <http://127.0.0.1:port> <target.zip> [version]\n");
-            return 2;
-        }
-        const QString repository = arguments.at(updateTestIndex + 1);
-        const QUrl origin(arguments.at(updateTestIndex + 2));
-        const QString target = arguments.at(updateTestIndex + 3);
-        const QString current = updateTestIndex + 4 < arguments.size()
-            ? arguments.at(updateTestIndex + 4) : QStringLiteral("0.0.0");
-        int exitCode = 9;
-        Updater updater;
-        QObject::connect(&updater, &Updater::checkFailed, [&](const QString &message) {
-            std::fprintf(stderr, "[update] check failed: %s\n", qPrintable(message)); exitCode = 3; QCoreApplication::quit();
-        });
-        QObject::connect(&updater, &Updater::upToDate, [&](const QString &version) {
-            std::fprintf(stderr, "[update] already up to date: %s\n", qPrintable(version)); exitCode = 0; QCoreApplication::quit();
-        });
-        QObject::connect(&updater, &Updater::updateAvailable, [&](const UpdateRelease &release) {
-            std::fprintf(stderr, "[update] available v%s size=%lld\n", qPrintable(release.version), static_cast<long long>(release.size));
-            updater.download(release, target);
-        });
-        QObject::connect(&updater, &Updater::downloadFailed, [&](const QString &message) {
-            std::fprintf(stderr, "[update] download failed: %s\n", qPrintable(message)); exitCode = 4; QCoreApplication::quit();
-        });
-        QObject::connect(&updater, &Updater::downloadFinished, [&](const QString &zip) {
-            std::fprintf(stderr, "[update] downloaded and verified: %s\n", qPrintable(zip)); exitCode = 0; QCoreApplication::quit();
-        });
-        QTimer::singleShot(120000, &application, [&]() { exitCode = 7; QCoreApplication::quit(); });
-        updater.checkLatest(repository, current, origin);
-        application.exec();
-        return exitCode;
-    }
-
     MainWindow window;
     window.show();
-
-    const int readyIndex = arguments.indexOf(QStringLiteral("--ota-ready"));
-    if (readyIndex >= 0) {
-        if (readyIndex + 2 >= arguments.size()) return 10;
-        const QString marker = arguments.at(readyIndex + 1);
-        const QString token = arguments.at(readyIndex + 2);
-        static const QRegularExpression tokenPattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
-        if (!QFileInfo(marker).isAbsolute() || !tokenPattern.match(token).hasMatch()) return 10;
-        // MainWindow is constructed and show() has returned. Avoid processEvents here:
-        // first-run dialogs are modal and must not block the helper acknowledgement.
-        QSaveFile ready(marker);
-        if (!ready.open(QIODevice::WriteOnly)
-            || ready.write(token.toLatin1()) != 32 || !ready.commit()) return 11;
-    }
 
     // 对齐 python main.py 的 check_diagnostics：写盘失败只提示一次，串口仍可使用
     {
