@@ -4,10 +4,15 @@
 
 ## 快速开始
 
-- **使用预编译包**：从 [GitHub Releases](https://github.com/hanzojian/xmodem-uart-tools/releases) 下载 Windows ZIP，完整解压到可写目录，运行 `uart-tool-cpp.exe`。不要只复制 EXE；预编译包不需要另装 Qt SDK。
-- **从源码运行**：安装 [Qt 官方工具](https://www.qt.io/download-qt-installer)，勾选 **Qt 6.8.3 MinGW 64-bit**、**Qt Serial Port**、**MinGW 13.1.0 64-bit**、**CMake**（3.21 及以上）和 **Ninja**。在源码根目录双击 [run.bat](run.bat)，或在 PowerShell 运行 `./run.ps1`。脚本检查环境、构建并部署到 `dist/`，然后启动程序，不会自动安装依赖。源码构建不需要 Python。
+- **只想使用软件**：从 [GitHub Releases](https://github.com/hanzojian/xmodem-uart-tools/releases) 下载 Windows ZIP，完整解压后运行 `uart-tool-cpp.exe`，无需安装 Qt。
+- **运行当前源码（无 OTA）**：[下载 `main` 源码 ZIP](https://github.com/hanzojian/xmodem-uart-tools/archive/refs/heads/main.zip) 或克隆仓库，解压或进入项目目录，**双击 [run.bat](run.bat)**。脚本会检查已安装的工具，配置本次构建需要的环境，再构建、部署并启动。不需要手动改 `PATH`，也不需要 Python。
 
-### 一键检查、构建和部署
+如果 Qt 装在非默认位置，脚本找不到时会提示输入安装目录（例如 `D:\Qt`）。如果还没安装工具，按下面的说明装一次，再双击启动即可。脚本不会静默安装软件或修改系统环境变量。
+
+<details>
+<summary>首次安装依赖 / 开发者选项</summary>
+
+用 [Qt 官方安装器](https://www.qt.io/download-qt-installer) 勾选 **Qt 6.8.3 MinGW 64-bit**、**Qt Serial Port**、**MinGW 13.1.0 64-bit**、**CMake 3.21+** 和 **Ninja**。
 
 ```powershell
 .\run.ps1 -Mode Check    # 只检查环境，不构建
@@ -22,7 +27,16 @@
 .\run.ps1 -Mode Check -QtRoot 'D:\Qt\6.8.3\mingw_64' -MinGwRoot 'D:\Qt\Tools\mingw1310_64'
 ```
 
-也可设置 `QT_ROOT` 和 `MINGW_ROOT`。`-QtRoot` 应指向 `mingw_64` 套件目录，不是 Qt 安装根目录；不要混用 MSVC 和 MinGW 套件。若缺少 Serial Port，用 Qt 的 Maintenance Tool 补装。对于下载的脚本，若 PowerShell 因来源标记拒绝执行，请先检查脚本并按本机策略处理，不要修改系统级策略。
+也可设置 `QT_ROOT` 和 `MINGW_ROOT`。交互提示接受 Qt 安装根目录，显式参数 `-QtRoot` 则指向 `mingw_64` 套件目录。
+
+| 遇到的问题 | 怎么处理 |
+| --- | --- |
+| 找不到 Qt 或 `Qt6SerialPort` | 确认装的是 **MinGW 64-bit** 套件，而不是 MSVC。缺少串口组件时，用 Qt Maintenance Tool 补装 **Qt Serial Port**。 |
+| 找不到 CMake 或 Ninja | 用 Qt Maintenance Tool 补装这两项，或使用已安装并加入 `PATH` 的版本。 |
+| 找不到 Qt DLL / Windows 平台插件 | 不要单独移动 EXE；从完整解压目录运行，或双击启动脚本重新部署。 |
+| PowerShell 拒绝执行下载的脚本 | 确认来源可信后按本机策略处理；也可以使用 Git 克隆源码。不要为此关闭系统级执行策略。 |
+
+</details>
 
 ## 第一次收发
 
@@ -46,7 +60,7 @@
 
 配置、历史、扩展命令和默认日志存放在 EXE 同目录的 `auto-gen/`。一键部署会保留 `dist/auto-gen/`，但会重新生成 `dist/` 的其他内容；请将自定义资料和日志保存在 `dist/` 外。
 
-当前源码不包含应用内在线更新。手动换版时请先退出旧程序并备份 `auto-gen/`，再将新版完整解压到新目录，按需复制备份。旧 Release 的二进制不随 `main` 更新。
+当前 `main` 不包含应用内在线更新；已发布的 `v0.2.23` ZIP 仍是旧构建。手动换版时，先退出旧程序并备份 `auto-gen/`，再把新版完整解压到新目录，按需复制备份。
 
 ## 回归与打包
 

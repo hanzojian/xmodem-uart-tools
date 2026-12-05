@@ -2,7 +2,8 @@ param(
     [ValidateSet('Run', 'Check', 'Build', 'Deploy', 'Package')]
     [string]$Mode = 'Run',
     [string]$QtRoot,
-    [string]$MinGwRoot
+    [string]$MinGwRoot,
+    [switch]$InteractiveSetup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,7 +16,7 @@ function Select-ToolRoot([string[]]$Candidates, [string]$Probe, [string]$Descrip
             return (Get-Item -LiteralPath $candidate).FullName
         }
     }
-    throw "$Description not found. See README.md for installation and path options."
+    if ($Description) { throw "$Description not found. See README.md for installation and path options." }
 }
 
 function Get-ToolVersion([string]$Executable) {
@@ -28,10 +29,30 @@ $OriginalPath = $env:PATH
 try {
     # Use the known desktop SDK and its matching tools. Explicit paths override discovery.
     $SdkRoots = @((Join-Path $env:USERPROFILE 'dev\Qt'), (Join-Path $env:USERPROFILE 'Qt'), 'C:\Qt')
-    $QtCandidates = if ($QtRoot) { @($QtRoot) } elseif ($env:QT_ROOT) { @($env:QT_ROOT) } else {
-        @($SdkRoots | ForEach-Object { Join-Path $_ '6.8.3\mingw_64' })
+    $QtKit = '6.8.3\mingw_64'
+    $DeployTool = 'bin\windeployqt.exe'
+    if ($QtRoot -or $env:QT_ROOT) {
+        $QtCandidates = if ($QtRoot) { @($QtRoot) } else { @($env:QT_ROOT) }
+        $QtRoot = Select-ToolRoot $QtCandidates $DeployTool 'Qt MinGW x64 SDK (-QtRoot / QT_ROOT)'
+    } else {
+        $QtCandidates = @($SdkRoots | ForEach-Object { Join-Path $_ $QtKit })
+        $onPath = Get-Command windeployqt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($onPath) {
+            $pathKit = Split-Path (Split-Path $onPath.Source -Parent) -Parent
+            if ((Split-Path $pathKit -Leaf) -eq 'mingw_64') { $QtCandidates += $pathKit }
+        }
+        $QtRoot = Select-ToolRoot $QtCandidates $DeployTool ''
+        if (!$QtRoot -and $InteractiveSetup) {
+            Write-Host 'Qt was not found automatically. If Qt is installed, enter the Qt folder (for example D:\Qt).'
+            $location = (Read-Host 'Qt folder, or Enter for installation instructions').Trim().Trim('"')
+            if ($location) {
+                $QtRoot = Select-ToolRoot @((Join-Path $location $QtKit), $location) $DeployTool 'Qt MinGW x64 SDK in the specified folder'
+            }
+        }
+        if (!$QtRoot) {
+            throw 'Install Qt 6.8.3 MinGW 64-bit, Qt Serial Port, MinGW 13.1.0, CMake and Ninja from https://www.qt.io/download-qt-installer, then run this script again.'
+        }
     }
-    $QtRoot = Select-ToolRoot $QtCandidates 'bin\windeployqt.exe' 'Qt MinGW x64 SDK (-QtRoot / QT_ROOT)'
     $SdkHome = Split-Path (Split-Path $QtRoot -Parent) -Parent
     $MinGwCandidates = if ($MinGwRoot) { @($MinGwRoot) } elseif ($env:MINGW_ROOT) { @($env:MINGW_ROOT) } else {
         @(@($SdkHome) + $SdkRoots | ForEach-Object { Join-Path $_ 'Tools\mingw1310_64' })
