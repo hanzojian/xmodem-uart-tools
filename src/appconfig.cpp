@@ -217,10 +217,11 @@ void AppConfig::load()
     m_lastError = error;
 }
 
-bool AppConfig::flushLocked(int timeoutMs, bool *busy, QString *error)
+bool AppConfig::flushLocked(int timeoutMs, bool *busy, QString *error, QString *backupPath)
 {
     *busy = false;
     error->clear();
+    backupPath->clear();
     SharedData::JsonLock lock;
     SharedData::LockOptions options;
     options.timeoutMs = qMax(0, timeoutMs);
@@ -234,7 +235,7 @@ bool AppConfig::flushLocked(int timeoutMs, bool *busy, QString *error)
     bool usable = false;
     bool existed = false;
     QJsonObject latest;
-    QString backupPath;
+    QString createdBackup;
     switch (read.status) {
     case SharedData::ReadStatus::Missing:
         usable = true;
@@ -249,7 +250,7 @@ bool AppConfig::flushLocked(int timeoutMs, bool *busy, QString *error)
             QString backupError;
             if (SharedData::backupCorruptFile(m_configPath, read.raw, &backup, &backupError)) {
                 usable = true;
-                backupPath = backup;
+                createdBackup = backup;
             } else {
                 *error = QStringLiteral("配置文件损坏且无法备份: %1").arg(backupError);
             }
@@ -257,7 +258,7 @@ bool AppConfig::flushLocked(int timeoutMs, bool *busy, QString *error)
         break;
     case SharedData::ReadStatus::Corrupt:
         usable = true;
-        backupPath = read.backupPath;
+        createdBackup = read.backupPath;
         break;
     case SharedData::ReadStatus::IoError:
         *error = read.error;
@@ -266,8 +267,9 @@ bool AppConfig::flushLocked(int timeoutMs, bool *busy, QString *error)
     if (!usable) {
         return false;
     }
-    if (!backupPath.isEmpty()) {
-        m_lastBackupPath = backupPath;
+    if (!createdBackup.isEmpty()) {
+        m_lastBackupPath = createdBackup;
+        *backupPath = createdBackup;
     }
 
     // 只提交本窗口真正改动的键：先以磁盘最新内容为基线，再叠加 pending。
@@ -306,11 +308,7 @@ bool AppConfig::flushPending(int timeoutMs)
             m_lastError.clear();
             return true;
         }
-        const QString previousBackup = m_lastBackupPath;
-        savedOk = flushLocked(timeoutMs, &busy, &error);
-        if (m_lastBackupPath != previousBackup) {
-            backupPath = m_lastBackupPath;
-        }
+        savedOk = flushLocked(timeoutMs, &busy, &error, &backupPath);
         if (savedOk) {
             m_lastError.clear();
             m_retryScheduled = false;

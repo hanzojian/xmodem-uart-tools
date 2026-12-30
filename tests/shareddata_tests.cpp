@@ -727,6 +727,35 @@ void testAppConfigBasicsAndCorruption()
         check(readAll(path) == corrupt && readAll(backup) == "conflicting backup",
               QStringLiteral("AppConfig backup conflict: failed save writes nothing"));
     }
+
+    // 保存过程中发现文件被其他进程破坏：先备份再基于本窗口快照重建，并通知备份路径。
+    {
+        const QString root = dir.filePath(QStringLiteral("corrupt-on-save"));
+        AppConfig config(root);
+        config.setValue(QStringLiteral("theme"), QStringLiteral("light"));
+        const QString path = config.configPath();
+        const QByteArray corrupt = "{\"theme\":";
+        check(writeRaw(path, corrupt), QStringLiteral("AppConfig corrupt-on-save: corrupt file externally"));
+        int backupSignals = 0;
+        QObject::connect(&config, &AppConfig::corruptBackupCreated,
+                         [&backupSignals](const QString &backup) {
+                             if (QFile::exists(backup)) {
+                                 ++backupSignals;
+                             }
+                         });
+        config.setValue(QStringLiteral("font_size"), 15);
+        const QString backup = SharedData::backupPathFor(path, corrupt);
+        check(config.lastBackupPath() == backup && readAll(backup) == corrupt,
+              QStringLiteral("AppConfig corrupt-on-save: corrupt bytes backed up before rebuild"));
+        check(backupSignals == 1,
+              QStringLiteral("AppConfig corrupt-on-save: backup notification emitted once"));
+        const QJsonObject disk = readJsonObject(path);
+        check(disk.value(QStringLiteral("theme")).toString() == QStringLiteral("light")
+                  && disk.value(QStringLiteral("font_size")).toInt() == 15,
+              QStringLiteral("AppConfig corrupt-on-save: rebuild keeps window snapshot + pending"));
+        check(!config.hasPendingChanges() && config.lastError().isEmpty(),
+              QStringLiteral("AppConfig corrupt-on-save: save completes after rebuild"));
+    }
 }
 
 void testAppConfigMergeAndBusy()
@@ -839,11 +868,15 @@ void testAppConfigMergeAndBusy()
         const bool saved = config.flushPending(1500);
         releaser.join();
         check(saved && !config.hasPendingChanges(),
-              QStringLiteral("AppConfig wait: flushPending waits for transient lock and saves"));
+              QStringLiteral("AppConfig wait: flushPending waits for transient lock and saves "
+                             "(saved=%1 pending=%2 elapsed=%3ms error=%4)")
+                  .arg(saved).arg(config.hasPendingChanges()).arg(elapsed.elapsed())
+                  .arg(config.lastError()));
         check(elapsed.elapsed() >= 80,
               QStringLiteral("AppConfig wait: flushPending actually waited for the lock"));
         check(readJsonObject(config.configPath()).value(QStringLiteral("font_size")).toInt() == 18,
-              QStringLiteral("AppConfig wait: waited save persisted value"));
+              QStringLiteral("AppConfig wait: waited save persisted value (disk font_size=%1)")
+                  .arg(readJsonObject(config.configPath()).value(QStringLiteral("font_size")).toInt()));
     }
 }
 

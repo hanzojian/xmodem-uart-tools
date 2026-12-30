@@ -73,7 +73,7 @@ signals:
 private:
     void initialize();
     void load();
-    bool flushLocked(int timeoutMs, bool *busy, QString *error);
+    bool flushLocked(int timeoutMs, bool *busy, QString *error, QString *backupPath);
     // 定时器的启动/停止只在其拥有线程执行；token 用于丢弃过期的排队请求。
     void applyStartRetry(quint64 token, int delayMs);
     void applyStopRetry(quint64 token);
