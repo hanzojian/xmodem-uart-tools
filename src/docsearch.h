@@ -13,6 +13,31 @@
 
 class QPlainTextEdit;
 class QTextDocument;
+class QComboBox;
+
+// 检索历史导航的索引约定（对齐 python gui/document_search.py）：
+//   >= 0 : items 下标（最新记录在 0）
+//   -1   : 草稿（尚未进入历史列表）
+//   -2   : 之前选中的历史记录已从列表中移除
+constexpr int SearchHistoryDraftIndex = -1;
+constexpr int SearchHistoryMissingIndex = -2;
+
+// 对齐 python next_history_index：↑（direction=+1）向更旧的记录，
+// ↓（direction=-1）向更新记录或草稿。首条记录与草稿相同时两者只占一步，
+// 反向导航直接回到草稿。返回下一次导航应使用的索引（-1 表示草稿）。
+int nextHistoryIndex(const QStringList &items, int index, int direction, const QString &draft);
+
+// 仅刷新检索历史下拉候选，不重设编辑框文本/选区/光标，因此不会清空 QLineEdit
+// 的撤销栈；下拉正展开时保持展开（items 为空则收起）。
+// navIndex 语义见上；返回按新列表同步后的索引（找不到原记录时为
+// SearchHistoryMissingIndex，草稿仍为 SearchHistoryDraftIndex）。
+int syncSearchHistory(QComboBox *combo, const QStringList &items, int navIndex);
+
+// 为下拉框安装 QStringListModel。建议在界面初始化时调用一次：
+// syncSearchHistory 首次遇到其他 model 时也会安装，但替换 model 可能
+// 让组合框重设编辑框（撤销栈随之丢失）；安装后再调用 syncSearchHistory 则只改
+// model 内容，完全不触碰编辑框。
+void ensureSearchHistoryModel(QComboBox *combo);
 
 // 对齐 python gui/document_search.py + core/text_matching.py：
 // 检索与绘制分离，按约 4ms 预算分片，最多保留最新 9999 条匹配，只高亮可见范围。
@@ -54,6 +79,9 @@ public:
     bool limited() const { return m_limited; }
     const QVector<QPair<int, int>> &matches() const { return m_matches; }
     QList<QTextEdit::ExtraSelection> selections(const QColor &color) const;
+    // 诊断/测试用：累计扫描了多少个文本窗口/快照分片。增量检索在「纯追加且已达上限、
+    // 保留前缀仍是最新 MaxMatches 条」时只需扫描新增部分，该计数不会随历史规模增长。
+    quint64 scanWorkUnits() const { return m_scanWorkUnits; }
 
 signals:
     // 匹配集合或状态变化：接收区据此刷新计数与导航索引
@@ -95,6 +123,10 @@ private:
     int m_version = 0;
     int m_dirty = 0;
     bool m_dirtyValid = true;
+    // 待扫描改动全部是「追加到文档末尾」时为 true，m_appendPoint 是最早的追加位置；
+    // 插入点之前的内容不变，旧匹配只要 end <= m_appendPoint 就仍然有效。
+    bool m_dirtyAppendOnly = false;
+    int m_appendPoint = 0;
     int m_taskVersion = 0;
     int m_taskLength = 0;
     int m_taskDirty = 0;
@@ -103,7 +135,10 @@ private:
     bool m_taskActive = false;
     bool m_scanDone = false;
     bool m_busy = false;
-    // 本轮扫描起点：0 表示整篇重扫，否则只需重扫该位置之后的内容
+    // 本轮扫描前保留下来的 MaxMatches 条结果已经全部位于修改位置之前：
+    // 丢弃的更旧结果不可能再进入「最近 MaxMatches 条」，无需整篇回扫。
+    bool m_baseLimited = false;
+    // 本轮扫描起点（按段落对齐；0 表示整篇重扫）
     int m_from = 0;
 
     // 本次扫描前仍然有效（位于 m_from 之前）的匹配，按文档顺序
@@ -126,4 +161,5 @@ private:
 
     QVector<QPair<int, int>> m_matches;
     bool m_limited = false;
+    quint64 m_scanWorkUnits = 0;
 };

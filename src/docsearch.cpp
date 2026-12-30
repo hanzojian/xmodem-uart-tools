@@ -1,10 +1,15 @@
 #include "docsearch.h"
 
+#include <QAbstractItemView>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QRegularExpressionMatchIterator>
 #include <QScrollBar>
+#include <QSignalBlocker>
+#include <QStringListModel>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -19,6 +24,99 @@ constexpr int SnapshotChunkChars = 64 * 1024;
 // 每次让出事件循环前最多处理的匹配数，避免单个 globalMatch 拖太久
 constexpr int MatchesPerStep = 512;
 } // namespace
+
+int nextHistoryIndex(const QStringList &items, int index, int direction, const QString &draft)
+{
+    // 与 python next_history_index 一致：None（当前记录已移除）与草稿都从 -1 起算。
+    const int base = index < 0 ? -1 : index;
+    int candidate = base + direction;
+    // 首条记录与草稿相同时两者只占一步：第一次按 ↑ 直接到更旧记录，
+    // 反向导航直接回到草稿。
+    if (candidate == 0 && !items.isEmpty() && items.first() == draft) {
+        candidate += direction;
+    }
+    if (candidate >= items.size()) {
+        // 已在最新端（或列表为空）：保持原状态（草稿/已移除/现有下标）。
+        return index;
+    }
+    return qMax(-1, candidate);
+}
+
+void ensureSearchHistoryModel(QComboBox *combo)
+{
+    if (combo == nullptr || qobject_cast<QStringListModel *>(combo->model()) != nullptr) {
+        return;
+    }
+    auto *model = new QStringListModel(combo);
+    combo->setModel(model);
+    if (!combo->isEditable()) {
+        combo->setCurrentIndex(-1);
+    }
+}
+
+int syncSearchHistory(QComboBox *combo, const QStringList &items, int navIndex)
+{
+    if (combo == nullptr) {
+        return navIndex;
+    }
+    // 先按旧列表取出原记录，再改 model。
+    const QString previous = (navIndex >= 0 && navIndex < combo->count())
+        ? combo->itemText(navIndex) : combo->currentText();
+    const bool hadListModel = qobject_cast<QStringListModel *>(combo->model()) != nullptr;
+    QLineEdit *lineEdit = combo->lineEdit();
+    QString editText;
+    int cursorPosition = 0;
+    int selectionStart = -1;
+    int selectionLength = 0;
+    if (!hadListModel && lineEdit != nullptr) {
+        // 仅首次替换 model 时组合框才可能重设编辑框；记录文本/选区以便恢复。
+        // 已经使用 QStringListModel 时下面的 setStringList 被 QSignalBlocker 包住，
+        // 完全不触碰 QLineEdit，因此撤销栈、选区与光标都保持不变。
+        editText = lineEdit->text();
+        cursorPosition = lineEdit->cursorPosition();
+        selectionStart = lineEdit->selectionStart();
+        selectionLength = lineEdit->selectedText().size();
+    }
+    if (!hadListModel) {
+        ensureSearchHistoryModel(combo);
+    }
+    QStringListModel *model = qobject_cast<QStringListModel *>(combo->model());
+    if (model == nullptr) {
+        return navIndex;
+    }
+    {
+        // 阻断 modelReset 传回组合框：否则它可能自动选中首项并改写输入框。
+        const QSignalBlocker blocker(model);
+        model->setStringList(items);
+    }
+    if (!hadListModel && lineEdit != nullptr) {
+        if (lineEdit->text() != editText) {
+            const QSignalBlocker blocker(combo);
+            lineEdit->setText(editText);
+        }
+        if (selectionLength > 0 && selectionStart >= 0) {
+            lineEdit->setSelection(selectionStart, selectionLength);
+        } else {
+            lineEdit->setCursorPosition(qMin(cursorPosition, int(lineEdit->text().size())));
+        }
+    }
+    if (QAbstractItemView *view = combo->view()) {
+        view->reset();
+        if (view->isVisible()) {
+            // 下拉正展开时重建条目后保持展开；没有候选时收起。
+            if (items.isEmpty()) {
+                combo->hidePopup();
+            } else {
+                combo->showPopup();
+            }
+        }
+    }
+    if (navIndex == SearchHistoryDraftIndex) {
+        return SearchHistoryDraftIndex;
+    }
+    const int found = items.indexOf(previous);
+    return found >= 0 ? found : SearchHistoryMissingIndex;
+}
 
 DocumentSearch::DocumentSearch(QPlainTextEdit *editor, QObject *parent)
     : QObject(parent), m_editor(editor),
@@ -74,6 +172,8 @@ void DocumentSearch::abortTask()
     m_taskActive = false;
     m_scanDone = false;
     m_busy = false;
+    m_baseLimited = false;
+    m_dirtyAppendOnly = false;
     m_snapshot.clear();
     m_snapshotVersion = -1;
     m_snapshotPosition = 0;
@@ -85,6 +185,8 @@ void DocumentSearch::clear()
     abortTask();
     m_dirty = 0;
     m_dirtyValid = true;
+    m_dirtyAppendOnly = false;
+    m_appendPoint = 0;
     m_key.clear();
     m_query.clear();
     m_regex = false;
@@ -145,6 +247,9 @@ void DocumentSearch::buildPattern()
     if (m_regex) {
         if (m_wholeWord) {
             source = QStringLiteral("\\b(?:%1)\\b").arg(source);
+            // 对齐 python SearchPattern(qt=True)：正则整词除 \b 外还限制两侧不能是
+            // 字母/数字，否则以非词字符开头或结尾的正则（如 "foo-"）会匹配到单词旁边。
+            source = QStringLiteral("(?<![\\p{L}\\p{N}])(?:%1)(?![\\p{L}\\p{N}])").arg(source);
         }
         m_captureIndex = 0;
     } else {
@@ -189,12 +294,30 @@ void DocumentSearch::onContentsChange(int position, int removed, int added)
     m_iteratorReady = false;
 
     const int characterCount = m_document != nullptr ? m_document->characterCount() : 0;
+    const int length = qMax(0, characterCount - 1);
     const QTextBlock block = m_document != nullptr
         ? m_document->findBlock(qMin(position, qMax(0, characterCount - 1)))
         : QTextBlock();
     const int dirty = block.isValid() ? block.position() : 0;
-    m_dirty = m_dirtyValid ? qMin(dirty, m_dirty) : dirty;
-    m_dirtyValid = true;
+    // 纯追加到文档末尾：插入点之前的内容完全不变，旧的匹配只要 end <= position
+    // 就仍然有效（即使它们位于「包含插入点的段落」里；Qt 会把追加的
+    // insertBlock/insertText 合并成一条起点在旧文档末尾、段落起点更早的 contentsChange）。
+    const bool endAppend = removed == 0 && added > 0 && position >= 0
+        && position + added == length;
+    if (!m_dirtyValid) {
+        m_dirtyAppendOnly = endAppend;
+        m_appendPoint = endAppend ? position : 0;
+        m_dirty = dirty;
+        m_dirtyValid = true;
+    } else if (m_dirtyAppendOnly && endAppend) {
+        m_appendPoint = qMin(m_appendPoint, position);
+        m_dirty = qMin(m_dirty, dirty);
+    } else {
+        // 追加后又出现覆盖/删除，或本轮改动不全是末尾追加：无法只靠插入点定位，
+        // 退回保守的整篇/段首重扫（追加点之前的待扫描新文本也不能漏掉）。
+        m_dirty = (m_dirtyAppendOnly && !endAppend) ? 0 : qMin(m_dirty, dirty);
+        m_dirtyAppendOnly = false;
+    }
 
     if (m_taskActive) {
         m_taskAppendOnly = m_taskAppendOnly && removed == 0 && position >= m_taskLength;
@@ -204,11 +327,13 @@ void DocumentSearch::onContentsChange(int position, int removed, int added)
             // 删除/覆盖会让挂起的扫描持有越界位置：直接作废，从头重扫
             abortTask();
             m_dirty = 0;
+            m_dirtyAppendOnly = false;
         }
     }
 
-    // 变更段落之前的位置仍然有效；旧结果的尾部立即丢弃，避免导航选中已被删除的文本
-    trimStaleMatches(dirty);
+    // 变更段落之前的位置仍然有效；纯末尾追加时保留边界是插入点（其所在段落中
+    // 结束于插入点及之前的匹配仍有效）。旧结果的尾部立即丢弃，避免导航选中已被删除的文本。
+    trimStaleMatches((m_dirtyAppendOnly && m_dirtyValid) ? m_appendPoint : m_dirty);
     emit repaintRequested();
     // 内容变化后由调用方的 100ms 防抖定时器重新提交查询（对齐 python schedule()）
     if (!m_key.isEmpty() && m_error.isEmpty()) {
@@ -243,17 +368,52 @@ void DocumentSearch::begin()
     m_taskVersion = m_version;
     m_taskLength = m_document != nullptr ? m_document->characterCount() - 1 : 0;
     m_taskAppendOnly = true;
-    // 结果被上限截断时可能缺少较早的匹配，必须从头补齐，不能把保留的前缀当成完整结果
-    m_from = (m_limited || m_multiLine) ? 0 : m_dirty;
-    m_base.clear();
-    m_base.reserve(m_matches.size());
+    // 本轮扫描起点：纯末尾追加且追加只新增了段落（插入点正好是上一段的段落分隔符）时，
+    // 从追加后的新段落开始；追加落在段内或非追加改动时，从修改段落开头开始。
+    int fromPosition = m_dirty;
+    if (m_dirtyAppendOnly && !m_multiLine && m_document != nullptr) {
+        const int length = m_document->characterCount() - 1;
+        if (length > 0) {
+            const int point = qBound(0, m_appendPoint, length - 1);
+            const QTextBlock block = m_document->findBlock(point);
+            if (block.isValid()) {
+                QTextBlock startBlock = block;
+                if (point == block.position() + block.length() - 1
+                    && block.next().isValid()) {
+                    startBlock = block.next();
+                }
+                fromPosition = startBlock.position();
+            }
+        } else {
+            fromPosition = 0;
+        }
+    }
+    // 追加时，若完整的最近 MaxMatches 条仍全部位于扫描起点之前，被丢弃的更旧结果
+    // 不可能再进入窗口，只需扫描新增部分；覆盖/删除/命中段落改变导致保留不足时
+    // 仍需回扫补齐（对齐 python 3f1b121 的 _base_limited 优化；并修正了纯末尾追加
+    // 时「修改位置」取上一段段首、导致总是整篇重扫的问题）。
+    int prefix = 0;
     for (const auto &span : m_matches) {
-        if (span.first + span.second <= m_from) {
-            m_base.append(span);
+        if (span.first + span.second <= fromPosition) {
+            ++prefix;
+        } else {
+            break;
+        }
+    }
+    m_baseLimited = m_limited && prefix == MaxMatches && !m_multiLine;
+    const bool rescan = m_multiLine || (m_limited && !m_baseLimited);
+    m_from = rescan ? 0 : fromPosition;
+    m_base.clear();
+    if (!rescan) {
+        m_base.reserve(prefix);
+        for (int index = 0; index < prefix; ++index) {
+            m_base.append(m_matches.at(index));
         }
     }
     m_dirty = 0;
     m_dirtyValid = false;
+    m_dirtyAppendOnly = false;
+    m_appendPoint = 0;
     m_found.clear();
     m_limitedFound = false;
     m_snapshot.clear();
@@ -327,7 +487,11 @@ void DocumentSearch::scanMultiLineStep()
     if (m_taskVersion != m_version && !m_taskAppendOnly) {
         abortTask();
         m_dirty = 0;
+        m_dirtyAppendOnly = false;
         m_dirtyValid = true;
+        // 本轮已作废且结果为空，需要调用方重新排一轮防抖扫描
+        // （对齐 python _step 在版本冲突后的 schedule()）。
+        emit refreshNeeded();
         return;
     }
     for (int processed = 0; processed < MatchesPerStep; ++processed) {
@@ -366,9 +530,12 @@ void DocumentSearch::scanBlockStep()
         return;
     }
 
-    const int start = qMax(0, end - ScanChunkChars);
-    // 分块两侧带「查询长度 + 2」的上下文，保证全字边界与跨块字面量不被块边界错判
-    const int padding = m_regex ? 2 : qMin(int(text.size()), int(m_query.size()) + 2);
+    // 非正则查询的匹配长度等于查询长度，可以按 64K 窗口扫描；两侧带「查询长度 + 2」
+    // 的上下文，保证全字边界与跨窗口字面量不被边界错判。正则匹配长度不受查询约束，
+    // 必须整段扫描，否则跨窗口的长匹配会被窗口截断而漏报。
+    const bool chunked = !m_regex;
+    const int start = chunked ? qMax(0, end - ScanChunkChars) : 0;
+    const int padding = chunked ? qMin(int(text.size()), int(m_query.size()) + 2) : 0;
     const int lo = qMax(0, start - padding);
     const int hi = qMin(int(text.size()), end + padding);
     const int beginBound = start - lo;
@@ -377,6 +544,7 @@ void DocumentSearch::scanBlockStep()
 
     QVector<QPair<int, int>> chunkSpans;
     QRegularExpressionMatchIterator iterator = m_pattern.globalMatch(window);
+    ++m_scanWorkUnits;
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
         const int capturedStart = match.capturedStart(m_captureIndex);
@@ -421,7 +589,7 @@ void DocumentSearch::finish()
     for (const auto &span : m_found) {
         spans.append(span);
     }
-    m_limited = m_limitedFound || spans.size() > MaxMatches;
+    m_limited = m_baseLimited || m_limitedFound || spans.size() > MaxMatches;
     if (spans.size() > MaxMatches) {
         spans = spans.mid(spans.size() - MaxMatches);
     }
@@ -440,6 +608,7 @@ void DocumentSearch::finish()
     m_base.clear();
     m_found.clear();
     m_limitedFound = false;
+    m_baseLimited = false;
     emit updated();
     // 本轮扫描期间又收到了数据（或结果被截断需要补齐）：再排一轮防抖扫描
     if (m_dirtyValid) {
@@ -475,11 +644,13 @@ QList<QTextEdit::ExtraSelection> DocumentSearch::selections(const QColor &color)
         }
         first = previous;
     }
-    const int characterCount = m_document->characterCount();
+    // QTextCursor 的有效位置是 0..characterCount()-1；匹配 end 为开区间，
+    // 最大只能是 characterCount()-1，超出说明文档已缩短而结果尚未刷新。
+    const int lastValidPosition = m_document->characterCount() - 1;
     QTextCharFormat format;
     format.setBackground(color);
     for (auto it = first; it != m_matches.cend() && it->first <= visibleEnd; ++it) {
-        if (it->first + it->second > characterCount) {
+        if (it->first < 0 || it->first + it->second > lastValidPosition) {
             continue;
         }
         QTextEdit::ExtraSelection selection;

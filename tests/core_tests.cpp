@@ -2,12 +2,16 @@
 #include "asynclogwriter.h"
 #include "receivetextexport.h"
 #include "sendinputedit.h"
+#include "docsearch.h"
+#include "keywordhighlighter.h"
+#include "rxtextformat.h"
 #include "serialreceivequeue.h"
 #include "serialcontroller.h"
 #include "terminalview.h"
 #include "xmodemsession.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDateTime>
@@ -16,10 +20,16 @@
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QStringList>
+#include <QStringListModel>
 #include <QTimer>
 #include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QTextLayout>
@@ -40,6 +50,628 @@ bool check(bool condition, const char *message)
 }
 
 }
+
+namespace {
+
+bool pumpSearch(DocumentSearch &search, int maxSteps = 200000)
+{
+    for (int step = 0; step < maxSteps && search.updating(); ++step) {
+        search.step();
+        QCoreApplication::processEvents();
+    }
+    return !search.updating();
+}
+
+QJsonObject keywordGroup(const QString &color, const QStringList &texts, bool caseSensitive,
+                         bool wholeWord)
+{
+    QJsonArray array;
+    for (const QString &text : texts) {
+        array.append(text);
+    }
+    return QJsonObject{{QStringLiteral("enabled"), true},
+                       {QStringLiteral("case_sensitive"), caseSensitive},
+                       {QStringLiteral("whole_word"), wholeWord},
+                       {QStringLiteral("color"), color},
+                       {QStringLiteral("texts"), array}};
+}
+
+bool runSearchAndHighlightTests()
+{
+    // ---- 检索历史导航辅助（对齐 python next_history_index）----
+    {
+        const QStringList history{QStringLiteral("newest"), QStringLiteral("middle"),
+                                  QStringLiteral("oldest")};
+        int index = SearchHistoryDraftIndex;
+        if (!check(nextHistoryIndex(history, index, 1, QStringLiteral("draft")) == 0,
+                   "history: up from draft should select the newest record")) return false;
+        index = 0;
+        if (!check(nextHistoryIndex(history, index, 1, QStringLiteral("draft")) == 1
+                       && nextHistoryIndex(history, 1, 1, QStringLiteral("draft")) == 2,
+                   "history: up should walk towards older records")) return false;
+        if (!check(nextHistoryIndex(history, 2, 1, QStringLiteral("draft")) == 2,
+                   "history: up at the oldest record should stay")) return false;
+        if (!check(nextHistoryIndex(history, 2, -1, QStringLiteral("draft")) == 1
+                       && nextHistoryIndex(history, 1, -1, QStringLiteral("draft")) == 0
+                       && nextHistoryIndex(history, 0, -1, QStringLiteral("draft"))
+                              == SearchHistoryDraftIndex,
+                   "history: down should walk back to the draft")) return false;
+
+        // 首条记录与草稿相同：两者只占一步
+        const QStringList same{QStringLiteral("same"), QStringLiteral("older"),
+                               QStringLiteral("oldest")};
+        if (!check(nextHistoryIndex(same, SearchHistoryDraftIndex, 1, QStringLiteral("same")) == 1,
+                   "history: duplicate draft/first record was not skipped upwards")) return false;
+        if (!check(nextHistoryIndex(same, 1, -1, QStringLiteral("same"))
+                       == SearchHistoryDraftIndex,
+                   "history: down from a duplicate record should return to the draft")) return false;
+        if (!check(nextHistoryIndex(same, SearchHistoryDraftIndex, 1, QStringLiteral("other")) == 0,
+                   "history: non-duplicate draft should select the first record")) return false;
+
+        // 空列表、已移除记录
+        if (!check(nextHistoryIndex(QStringList(), SearchHistoryDraftIndex, 1, QStringLiteral("x"))
+                           == SearchHistoryDraftIndex
+                       && nextHistoryIndex(QStringList(), SearchHistoryDraftIndex, -1,
+                                           QStringLiteral("x"))
+                              == SearchHistoryDraftIndex,
+                   "history: empty list should keep the draft state")) return false;
+        if (!check(nextHistoryIndex(QStringList(), SearchHistoryMissingIndex, 1, QStringLiteral("x"))
+                       == SearchHistoryMissingIndex,
+                   "history: empty list should keep the removed-record state")) return false;
+
+        // 32 条历史往返：不会停在边界之外，也能回到草稿
+        QStringList many;
+        for (int i = 0; i < 32; ++i) {
+            many.append(QStringLiteral("entry-%1").arg(i));
+        }
+        index = SearchHistoryDraftIndex;
+        for (int i = 0; i < 40; ++i) {
+            index = nextHistoryIndex(many, index, 1, QStringLiteral("draft"));
+        }
+        if (!check(index == 31, "history: up navigation ran past the oldest record")) return false;
+        for (int i = 0; i < 40; ++i) {
+            index = nextHistoryIndex(many, index, -1, QStringLiteral("draft"));
+        }
+        if (!check(index == SearchHistoryDraftIndex,
+                   "history: down navigation did not return to the draft")) return false;
+    }
+
+    // ---- 下拉列表同步不得改写编辑框文本/选区/撤销栈 ----
+    {
+        QComboBox combo;
+        combo.setEditable(true);
+        combo.setInsertPolicy(QComboBox::NoInsert);
+        combo.setCompleter(nullptr);
+        ensureSearchHistoryModel(&combo);
+        const QStringList history{QStringLiteral("alpha"), QStringLiteral("beta"),
+                                  QStringLiteral("gamma")};
+        if (!check(syncSearchHistory(&combo, history, SearchHistoryDraftIndex)
+                           == SearchHistoryDraftIndex
+                       && combo.count() == 3 && combo.itemText(0) == QStringLiteral("alpha"),
+                   "history sync did not populate the dropdown")) return false;
+        combo.setEditText(QStringLiteral("al"));
+        combo.lineEdit()->insert(QStringLiteral("phabet"));
+        combo.lineEdit()->setSelection(2, 3);
+        const QString selectedBefore = combo.lineEdit()->selectedText();
+        const int cursorBefore = combo.lineEdit()->cursorPosition();
+        if (!check(syncSearchHistory(&combo, history, SearchHistoryDraftIndex)
+                           == SearchHistoryDraftIndex
+                       && combo.currentText() == QStringLiteral("alphabet")
+                       && combo.lineEdit()->selectedText() == selectedBefore
+                       && combo.lineEdit()->cursorPosition() == cursorBefore,
+                   "history sync changed the search editor text, selection or cursor")) return false;
+        combo.lineEdit()->undo();
+        if (!check(combo.currentText() == QStringLiteral("al"),
+                   "history sync cleared the search editor undo stack")) return false;
+        combo.lineEdit()->redo();
+        if (!check(combo.currentText() == QStringLiteral("alphabet"),
+                   "history sync broke the search editor redo stack")) return false;
+
+        // 导航索引随列表重排/删除同步，且同样不改写编辑框
+        combo.setEditText(QStringLiteral("beta"));
+        if (!check(syncSearchHistory(&combo, history, 1) == 1
+                       && combo.currentText() == QStringLiteral("beta"),
+                   "history sync changed the selected record text")) return false;
+        const QStringList reordered{QStringLiteral("gamma"), QStringLiteral("alpha"),
+                                    QStringLiteral("beta")};
+        if (!check(syncSearchHistory(&combo, reordered, 1) == 2
+                       && combo.currentText() == QStringLiteral("beta"),
+                   "history sync did not remap the selected record index")) return false;
+        if (!check(syncSearchHistory(&combo, QStringList{QStringLiteral("gamma")}, 2)
+                           == SearchHistoryMissingIndex
+                       && combo.currentText() == QStringLiteral("beta"),
+                   "history sync did not report a removed record without touching the editor"))
+            return false;
+
+        // 首次接入（组合框仍是默认 model）时也尽量保持输入文本
+        QComboBox plainCombo;
+        plainCombo.setEditable(true);
+        plainCombo.setCompleter(nullptr);
+        plainCombo.setEditText(QStringLiteral("typed"));
+        plainCombo.lineEdit()->insert(QStringLiteral("!"));
+        if (!check(syncSearchHistory(&plainCombo, history, SearchHistoryDraftIndex)
+                           == SearchHistoryDraftIndex
+                       && plainCombo.currentText() == QStringLiteral("typed!"),
+                   "history sync on first use changed the editor text")) return false;
+    }
+
+    // ---- 检索达到上限后的增量追加 / 早期编辑回退整篇重扫 ----
+    {
+        QPlainTextEdit editor;
+        editor.resize(420, 160);
+        editor.show();
+        QCoreApplication::processEvents();
+        QStringList lines;
+        lines.reserve(10005);
+        for (int i = 0; i < 10005; ++i) {
+            lines.append(QStringLiteral("hit"));
+        }
+        editor.setPlainText(lines.join(QLatin1Char('\n')));
+        QCoreApplication::processEvents();
+        DocumentSearch search(&editor);
+        search.request(QStringLiteral("hit"), false, true, false, true);
+        if (!check(pumpSearch(search), "limited search did not finish")) return false;
+        if (!check(search.matches().size() == DocumentSearch::MaxMatches && search.limited()
+                       && search.matches().last() == qMakePair(10004 * 4, 3),
+                   "limited search did not keep the newest MaxMatches results")) return false;
+
+        const quint64 workBeforeAppend = search.scanWorkUnits();
+        QTextCursor appendCursor(editor.document());
+        appendCursor.movePosition(QTextCursor::End);
+        appendCursor.insertBlock();
+        appendCursor.insertText(QStringLiteral("hit"));
+        search.request(QStringLiteral("hit"), false, true, false, true);
+        if (!check(pumpSearch(search), "incremental append search did not finish")) return false;
+        if (!check(search.matches().size() == DocumentSearch::MaxMatches && search.limited()
+                       && search.matches().last() == qMakePair(40020, 3),
+                   "limited search lost new matches after append")) return false;
+        if (!check(search.scanWorkUnits() - workBeforeAppend <= 4,
+                   "appending to a limited search rescanned the whole document")) return false;
+
+        QTextCursor missCursor(editor.document());
+        missCursor.movePosition(QTextCursor::End);
+        missCursor.insertBlock();
+        missCursor.insertText(QStringLiteral("miss"));
+        const quint64 workBeforeMiss = search.scanWorkUnits();
+        search.request(QStringLiteral("hit"), false, true, false, true);
+        if (!check(pumpSearch(search), "non-matching append search did not finish")) return false;
+        if (!check(search.matches().size() == DocumentSearch::MaxMatches && search.limited()
+                       && search.matches().last() == qMakePair(40020, 3),
+                   "non-matching append changed the retained match window")) return false;
+        if (!check(search.scanWorkUnits() - workBeforeMiss <= 4,
+                   "non-matching append rescanned the whole document")) return false;
+
+        // 删除/覆盖或修改命中段落：不足以维持最近 MaxMatches 条时必须整篇回扫
+        const quint64 workBeforeEdit = search.scanWorkUnits();
+        QTextCursor headCursor(editor.document());
+        headCursor.setPosition(0);
+        headCursor.insertText(QStringLiteral("x"));
+        search.request(QStringLiteral("hit"), false, true, false, true);
+        if (!check(pumpSearch(search), "early-edit search did not finish")) return false;
+        if (!check(search.matches().size() == DocumentSearch::MaxMatches && search.limited()
+                       && search.matches().last() == qMakePair(40021, 3),
+                   "limited search did not refill results after an early edit")) return false;
+        if (!check(search.scanWorkUnits() - workBeforeEdit > 5000,
+                   "limited search did not fall back to a full scan after an early edit")) return false;
+    }
+
+    // ---- 未达上限时的段落级增量 ----
+    {
+        QPlainTextEdit editor;
+        editor.resize(420, 160);
+        editor.show();
+        QCoreApplication::processEvents();
+        editor.setPlainText(QStringLiteral("alpha\nbeta"));
+        QCoreApplication::processEvents();
+        DocumentSearch search(&editor);
+        search.request(QStringLiteral("a"), false, true, false, true);
+        if (!check(pumpSearch(search), "paragraph search did not finish")) return false;
+        if (!check(search.matches().size() == 3 && !search.limited()
+                       && search.matches().at(0) == qMakePair(0, 1)
+                       && search.matches().at(1) == qMakePair(4, 1)
+                       && search.matches().at(2) == qMakePair(9, 1),
+                   "literal search returned wrong spans")) return false;
+
+        const quint64 workBeforeAppend = search.scanWorkUnits();
+        QTextCursor appendCursor(editor.document());
+        appendCursor.movePosition(QTextCursor::End);
+        appendCursor.insertBlock();
+        appendCursor.insertText(QStringLiteral("gamma"));
+        search.request(QStringLiteral("a"), false, true, false, true);
+        if (!check(pumpSearch(search), "incremental paragraph search did not finish")) return false;
+        if (!check(search.matches().size() == 5 && search.matches().at(3) == qMakePair(12, 1)
+                       && search.matches().at(4) == qMakePair(15, 1),
+                   "incremental search reordered or lost matches after append")) return false;
+        if (!check(search.scanWorkUnits() - workBeforeAppend <= 2,
+                   "append rescanned unaffected paragraphs")) return false;
+
+        // 修改中间段落：保留其前的结果，重扫该段落及之后内容
+        QTextCursor editCursor(editor.document());
+        editCursor.setPosition(10);
+        editCursor.insertText(QStringLiteral("x"));
+        search.request(QStringLiteral("a"), false, true, false, true);
+        if (!check(pumpSearch(search), "edited paragraph search did not finish")) return false;
+        if (!check(search.matches().size() == 5 && search.matches().at(2) == qMakePair(9, 1)
+                       && search.matches().at(3) == qMakePair(13, 1)
+                       && search.matches().at(4) == qMakePair(16, 1),
+                   "edited paragraph search returned stale or wrong spans")) return false;
+    }
+
+    {
+        // ---- 正则长匹配跨 64K 扫描窗口、正则/字面量整词、跨段落终端模式 ----
+        QPlainTextEdit editor;
+        editor.resize(420, 160);
+        editor.show();
+        QCoreApplication::processEvents();
+        editor.setPlainText(QString(70000, QLatin1Char('a')) + QStringLiteral("XYZ"));
+        QCoreApplication::processEvents();
+        DocumentSearch search(&editor);
+        search.request(QStringLiteral("a+XYZ"), true, true, false, true);
+        if (!check(pumpSearch(search), "regex long-line search did not finish")) return false;
+        if (!check(search.matches().size() == 1
+                       && search.matches().first() == qMakePair(0, 70003),
+                   "regex match crossing a 64K scan window was missed")) return false;
+
+        editor.setPlainText(QString(65535, QLatin1Char('a')) + QStringLiteral("XYZtail"));
+        QCoreApplication::processEvents();
+        search.request(QStringLiteral("aXYZ"), false, true, false, true);
+        if (!check(pumpSearch(search), "literal long-line search did not finish")) return false;
+        if (!check(search.matches().size() == 1
+                       && search.matches().first() == qMakePair(65534, 4),
+                   "literal match crossing a 64K scan window was missed or duplicated")) return false;
+
+        // 对齐 python SearchPattern(qt=True)：正则整词两侧还限制不能是字母/数字。
+        // "x-foo" 里 "-foo" 的左侧是字母 x：只有 \b 会放过它，额外的后顾断言会拒绝。
+        editor.setPlainText(QStringLiteral("x-foo foo- xfoo-"));
+        QCoreApplication::processEvents();
+        search.request(QStringLiteral("-foo"), true, true, true, true);
+        if (!check(pumpSearch(search), "regex whole-word search did not finish")) return false;
+        if (!check(search.matches().isEmpty(),
+                   "regex whole-word search matched next to a word")) return false;
+
+        // 对齐 Qt 字面量全字查找：只拒绝紧邻字母/数字的部分词，下划线不算词字符
+        editor.setPlainText(QStringLiteral("error xerror error2"));
+        QCoreApplication::processEvents();
+        search.request(QStringLiteral("error"), false, true, true, true);
+        if (!check(pumpSearch(search), "literal whole-word search did not finish")) return false;
+        if (!check(search.matches().size() == 1 && search.matches().first() == qMakePair(0, 5),
+                   "literal whole-word search accepted a partial word")) return false;
+        editor.setPlainText(QStringLiteral("error_code"));
+        QCoreApplication::processEvents();
+        search.request(QStringLiteral("error"), false, true, true, true);
+        if (!check(pumpSearch(search), "literal underscore search did not finish")) return false;
+        if (!check(search.matches().size() == 1 && search.matches().first() == qMakePair(0, 5),
+                   "literal whole-word search changed Qt's underscore semantics")) return false;
+
+        // 终端模式：整篇快照匹配，允许跨段落（段落分隔符按换行处理）
+        editor.setPlainText(QStringLiteral("alpha\nbeta\ngamma"));
+        QCoreApplication::processEvents();
+        DocumentSearch multiLineSearch(&editor);
+        multiLineSearch.setMultiLine(true);
+        multiLineSearch.request(QStringLiteral("alpha\\nbeta"), true, true, false, true);
+        if (!check(pumpSearch(multiLineSearch), "multi-line search did not finish")) return false;
+        if (!check(multiLineSearch.matches().size() == 1
+                       && multiLineSearch.matches().first() == qMakePair(0, 10),
+                   "multi-line search did not match across paragraphs")) return false;
+    }
+
+    {
+        // ---- 只返回可见范围内的选区，滚动后跟随可见范围 ----
+        QPlainTextEdit editor;
+        editor.resize(360, 140);
+        editor.show();
+        QCoreApplication::processEvents();
+        QStringList lines;
+        for (int i = 0; i < 300; ++i) {
+            lines.append(QStringLiteral("needle line %1").arg(i));
+        }
+        editor.setPlainText(lines.join(QLatin1Char('\n')));
+        QCoreApplication::processEvents();
+        DocumentSearch search(&editor);
+        search.request(QStringLiteral("needle"), false, true, false, true);
+        if (!check(pumpSearch(search), "visible-range search did not finish")) return false;
+        if (!check(search.matches().size() == 300 && !search.limited(),
+                   "visible-range search did not find all lines")) return false;
+
+        const QColor color("#FFFF00");
+        const QList<QTextEdit::ExtraSelection> topSelections = search.selections(color);
+        if (!check(!topSelections.isEmpty() && topSelections.size() < 300,
+                   "search did not limit highlight selections to the visible range")) return false;
+        const int topPosition = editor.cursorForPosition(QPoint(0, 0)).position();
+        const int bottomPosition = editor.cursorForPosition(
+            QPoint(editor.viewport()->width(), editor.viewport()->height())).position();
+        bool withinRange = true;
+        for (const QTextEdit::ExtraSelection &selection : topSelections) {
+            const int start = selection.cursor.selectionStart();
+            const int end = selection.cursor.selectionEnd();
+            if (start < topPosition - DocumentSearch::VisiblePadding
+                || start > bottomPosition + DocumentSearch::VisiblePadding
+                || end - start != 6 || selection.format.background().color() != color) {
+                withinRange = false;
+            }
+        }
+        if (!check(withinRange, "search returned a highlight selection outside the visible range"))
+            return false;
+
+        QScrollBar *bar = editor.verticalScrollBar();
+        bar->setValue(bar->maximum());
+        QCoreApplication::processEvents();
+        const QList<QTextEdit::ExtraSelection> bottomSelections = search.selections(color);
+        bool hasLast = false;
+        for (const QTextEdit::ExtraSelection &selection : bottomSelections) {
+            if (selection.cursor.selectionStart() == search.matches().last().first) {
+                hasLast = true;
+            }
+        }
+        if (!check(hasLast, "scrolling did not move search highlights to the visible range")) return false;
+    }
+
+    {
+        // ---- 关键字高亮：仅普通正文、跨 ANSI 片段、不覆盖时间戳/ANSI ----
+        QPlainTextEdit editor;
+        editor.resize(480, 200);
+        editor.show();
+        QCoreApplication::processEvents();
+        KeywordHighlighter highlighter(&editor);
+        {
+            const QString stamp = QStringLiteral("[12:00:00] ");
+            QTextCharFormat timestampFormat; // 未标记 RxText 种类：不参与关键字匹配
+            QTextCharFormat ansiFormat;
+            RxText::markBody(&ansiFormat, RxText::Ansi);
+            ansiFormat.setForeground(QColor("#C50F1F"));
+            QTextCharFormat plainFormat;
+            RxText::markBody(&plainFormat, RxText::Plain);
+            QTextCursor cursor(editor.document());
+            cursor.insertText(stamp, timestampFormat);
+            cursor.insertText(QStringLiteral("er"), ansiFormat);
+            cursor.insertText(QStringLiteral("ror tail"), plainFormat);
+            QCoreApplication::processEvents();
+            highlighter.setRules(QJsonArray{
+                keywordGroup("#123456", QStringList{QStringLiteral("error"),
+                                                    QStringLiteral("tail"),
+                                                    QStringLiteral("12")},
+                             false, true),
+                keywordGroup("#FF0000", QStringList{QStringLiteral("er")}, false, false)});
+            QCoreApplication::processEvents();
+            const int stampLength = int(stamp.size());
+            const QVector<QTextLayout::FormatRange> formats =
+                editor.document()->firstBlock().layout()->formats();
+            bool spansOk = formats.size() == 2
+                && formats.at(0).start == stampLength + 2 && formats.at(0).length == 3
+                && formats.at(0).format.foreground().color() == QColor("#123456")
+                && formats.at(1).start == stampLength + 6 && formats.at(1).length == 4
+                && formats.at(1).format.foreground().color() == QColor("#123456");
+            if (!check(spansOk, "keyword highlight crossed ANSI or covered timestamp fragments"))
+                return false;
+            QTextCursor checkCursor(editor.document());
+            checkCursor.setPosition(0);
+            checkCursor.setPosition(1, QTextCursor::KeepAnchor);
+            const QTextCharFormat timestampChecked = checkCursor.charFormat();
+            checkCursor.setPosition(stampLength);
+            checkCursor.setPosition(stampLength + 1, QTextCursor::KeepAnchor);
+            const QTextCharFormat ansiChecked = checkCursor.charFormat();
+            checkCursor.setPosition(stampLength + 2);
+            checkCursor.setPosition(stampLength + 3, QTextCursor::KeepAnchor);
+            const QTextCharFormat plainChecked = checkCursor.charFormat();
+            if (!check(!timestampChecked.property(RxText::KindProperty).isValid()
+                           && ansiChecked.property(RxText::KindProperty).toInt() == RxText::Ansi
+                           && ansiChecked.foreground().color() == QColor("#C50F1F")
+                           && plainChecked.property(RxText::KindProperty).toInt() == RxText::Plain,
+                       "keyword highlight modified document character formats")) return false;
+        }
+
+        const auto setBody = [&editor](const QString &text) {
+            editor.clear();
+            QTextCursor cursor(editor.document());
+            QTextCharFormat format;
+            RxText::markBody(&format, RxText::Plain);
+            cursor.insertText(text, format);
+            QCoreApplication::processEvents();
+        };
+        const auto layoutFormats = [&editor]() {
+            return editor.document()->firstBlock().layout()->formats();
+        };
+
+        // 大小写不敏感：K/Kelvin、S/long-s 与 ASCII 字母等价；最终仍由 Qt 正则决定
+        setBody(QStringLiteral("K\u212A k"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#112233", QStringList{QStringLiteral("k")}, false, false)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 3 && formats.at(0).start == 0
+                           && formats.at(1).start == 1 && formats.at(2).start == 3
+                           && formats.at(0).length == 1 && formats.at(1).length == 1
+                           && formats.at(2).length == 1,
+                       "case-insensitive keyword missed K/Kelvin or plain k")) return false;
+        }
+        setBody(QStringLiteral("s\u017F"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#112233", QStringList{QStringLiteral("S")}, false, false)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 2 && formats.at(0).start == 0
+                           && formats.at(1).start == 1,
+                       "case-insensitive keyword missed ASCII S or long s")) return false;
+        }
+        setBody(QStringLiteral("\u0130\u0131 i"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#112233", QStringList{QStringLiteral("i")}, false, false)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            // Qt/PCRE2 不把 İ/ı 等价于 i：预筛只是放宽候选，不能制造误报
+            if (!check(formats.size() == 1 && formats.first().start == 3
+                           && formats.first().length == 1,
+                       "keyword prefilter did not preserve Qt Unicode case semantics")) return false;
+        }
+        setBody(QStringLiteral("caf\u00E9 \u00E4\u00F6"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#445566", QStringList{QStringLiteral("CAF\u00C9"),
+                                                QStringLiteral("\u00C4\u00D6")},
+                         false, false)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 2 && formats.at(0).start == 0
+                           && formats.at(0).length == 4 && formats.at(1).start == 5
+                           && formats.at(1).length == 2,
+                       "case-insensitive keyword missed non-ASCII literals")) return false;
+        }
+        setBody(QStringLiteral("\u212A K"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#778899", QStringList{QStringLiteral("K")}, true, false)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 1 && formats.first().start == 2
+                           && formats.first().length == 1,
+                       "case-sensitive keyword matched a folded variant")) return false;
+        }
+
+        // 整词：下划线算词字符（对齐 python keyword_pattern 的 \w）；Unicode 字母同理
+        setBody(QStringLiteral("error error_code xerror error2 \u9519\u8BEFerror\u9519\u8BEF"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#AABBCC", QStringList{QStringLiteral("error")}, true, true)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 1 && formats.first().start == 0
+                           && formats.first().length == 5,
+                       "whole-word keyword matched next to underscore/digit/letter")) return false;
+        }
+        setBody(QStringLiteral("\u00E9error\u00E9 ERROR"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#AABBCC", QStringList{QStringLiteral("error")}, false, true)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 1 && formats.first().start == 8
+                           && formats.first().length == 5,
+                       "whole-word keyword matched adjacent to a non-ASCII letter")) return false;
+        }
+
+        // 同起点时长匹配优先，其次靠前的分组优先
+        setBody(QStringLiteral("error"));
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#111111", QStringList{QStringLiteral("err"), QStringLiteral("error")},
+                         true, false),
+            keywordGroup("#222222", QStringList{QStringLiteral("error")}, true, false)});
+        QCoreApplication::processEvents();
+        {
+            const auto formats = layoutFormats();
+            if (!check(formats.size() == 1 && formats.first().start == 0
+                           && formats.first().length == 5
+                           && formats.first().format.foreground().color() == QColor("#111111"),
+                       "keyword priority (longest/earliest group) was not preserved")) return false;
+        }
+
+        // 缓存键包含片段种类：同一文本从普通正文改成 ANSI 后不能复用旧命中
+        setBody(QStringLiteral("error"));
+        const QJsonArray cacheRules{
+            keywordGroup("#ABCDEF", QStringList{QStringLiteral("error")}, true, false)};
+        highlighter.setRules(cacheRules);
+        QCoreApplication::processEvents();
+        if (!check(layoutFormats().size() == 1, "keyword highlight baseline failed")) return false;
+        {
+            QTextCursor cursor(editor.document());
+            cursor.setPosition(0);
+            cursor.setPosition(5, QTextCursor::KeepAnchor);
+            QTextCharFormat ansiFormat;
+            RxText::markBody(&ansiFormat, RxText::Ansi);
+            ansiFormat.setForeground(QColor("#C50F1F"));
+            cursor.mergeCharFormat(ansiFormat);
+        }
+        highlighter.refresh();
+        QCoreApplication::processEvents();
+        if (!check(layoutFormats().isEmpty(),
+                   "keyword cache reused a span after the fragment kind changed")) return false;
+        const quint64 unchangedPaints = highlighter.paintCount();
+        highlighter.setRules(cacheRules);
+        if (!check(highlighter.paintCount() == unchangedPaints,
+                   "unchanged keyword rules triggered a repaint")) return false;
+    }
+
+    {
+        // ---- 只着色可见块；屏外追加不打断；滚动/可见处插入后更新 ----
+        QPlainTextEdit editor;
+        editor.resize(360, 140);
+        editor.show();
+        QCoreApplication::processEvents();
+        KeywordHighlighter highlighter(&editor);
+        QTextCharFormat plainFormat;
+        RxText::markBody(&plainFormat, RxText::Plain);
+        QTextCursor cursor(editor.document());
+        for (int i = 0; i < 200; ++i) {
+            if (i > 0) {
+                cursor.insertBlock();
+            }
+            cursor.insertText(QStringLiteral("error line %1").arg(i), plainFormat);
+        }
+        QCoreApplication::processEvents();
+        highlighter.setRules(QJsonArray{
+            keywordGroup("#0A0B0C", QStringList{QStringLiteral("error")}, false, false)});
+        QCoreApplication::processEvents();
+        QTextDocument *document = editor.document();
+        if (!check(editor.verticalScrollBar()->maximum() > 0
+                       && !document->firstBlock().layout()->formats().isEmpty()
+                       && document->lastBlock().layout()->formats().isEmpty(),
+                   "keyword highlight did not paint only the visible blocks")) return false;
+        editor.verticalScrollBar()->setValue(0);
+        QCoreApplication::processEvents();
+        const quint64 paintsBeforeAppend = highlighter.paintCount();
+
+        // 追加到已着色块之后（带 beginAppend/endAppend）：不应触发重着色
+        const int appendStart = document->characterCount() - 1;
+        highlighter.beginAppend(appendStart);
+        highlighter.beginAppend(appendStart);
+        {
+            QTextCursor appendCursor(document);
+            appendCursor.movePosition(QTextCursor::End);
+            appendCursor.insertBlock();
+            appendCursor.insertText(QStringLiteral("error appended"), plainFormat);
+        }
+        highlighter.endAppend();
+        highlighter.endAppend();
+        QCoreApplication::processEvents();
+        if (!check(highlighter.paintCount() == paintsBeforeAppend
+                       && document->lastBlock().layout()->formats().isEmpty(),
+                   "appending beyond painted blocks interrupted keyword painting")) return false;
+
+        // 滚动到末尾：新块进入可见范围，应被着色；离开范围的旧块格式应清除
+        editor.verticalScrollBar()->setValue(editor.verticalScrollBar()->maximum());
+        QCoreApplication::processEvents();
+        if (!check(highlighter.paintCount() > paintsBeforeAppend
+                       && !document->lastBlock().layout()->formats().isEmpty()
+                       && document->firstBlock().layout()->formats().isEmpty(),
+                   "keyword highlight did not follow the visible range after scrolling")) return false;
+
+        // 在可见块内插入文本（不是追加到已着色范围之后）应刷新命中
+        const int visibleBlockPosition =
+            editor.cursorForPosition(QPoint(0, 0)).block().position();
+        {
+            QTextCursor insertCursor(document);
+            insertCursor.setPosition(visibleBlockPosition);
+            insertCursor.insertText(QStringLiteral("error "), plainFormat);
+        }
+        QCoreApplication::processEvents();
+        {
+            const QTextBlock block = document->findBlock(visibleBlockPosition);
+            const auto formats = block.layout()->formats();
+            if (!check(formats.size() == 2 && formats.at(0).start == 0
+                           && formats.at(1).start == 6
+                           && formats.at(0).length == 5 && formats.at(1).length == 5,
+                       "keyword highlight did not refresh after a visible-range insertion"))
+                return false;
+        }
+    }
+
+    qInfo() << "search/highlight regression tests passed";
+    return true;
+}
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
@@ -707,6 +1339,8 @@ int main(int argc, char *argv[])
                    "double click without a fresh first press triggered history clear")) {
             return 1;
         }
+    if (!runSearchAndHighlightTests()) {
+        return 1;
     }
 
     qInfo() << "core encoding tests passed";
