@@ -649,11 +649,20 @@ int runTests()
     }, {});
     sendInput->setPlainText(QStringLiteral("AT"));
     send->click();
-    const bool appendsCrlf = wire == QByteArray("AT\r\n");
+    auto waitForWire = [&wire](const QByteArray &expected) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (wire != expected && elapsed.elapsed() < 1000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        return wire == expected;
+    };
+    const bool appendsCrlf = waitForWire(QByteArray("AT\r\n"));
     crlf->setChecked(false);
     wire.clear();
     send->click();
-    const bool noCrlf = wire == QByteArray("AT");
+    const bool noCrlf = waitForWire(QByteArray("AT"));
     const bool rememberedOptOut = !AppConfig().value("send_crlf", true).toBool();
     serial->clearTestPeer();
     serial->setSimulatedOpenForTest(false);

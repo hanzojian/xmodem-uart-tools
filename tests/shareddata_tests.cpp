@@ -853,15 +853,23 @@ void testAppConfigMergeAndBusy()
     {
         const QString root = dir.filePath(QStringLiteral("wait"));
         AppConfig config(root);
-        SharedData::JsonLock blocker;
-        if (!check(blocker.lock(config.configPath()),
+        std::atomic<bool> lockAcquired{false};
+        std::thread releaser([&config, &lockAcquired]() {
+            SharedData::JsonLock blocker;
+            if (blocker.lock(config.configPath())) {
+                lockAcquired.store(true);
+                QThread::msleep(120);
+                blocker.unlock();
+            }
+        });
+        for (int spin = 0; !lockAcquired.load() && spin < 5000; ++spin) {
+            QThread::msleep(1);
+        }
+        if (!check(lockAcquired.load(),
                    QStringLiteral("AppConfig wait: hold lock for waiter test"))) {
+            releaser.join();
             return;
         }
-        std::thread releaser([&blocker]() {
-            QThread::msleep(120);
-            blocker.unlock();
-        });
         config.setValue(QStringLiteral("font_size"), 18);
         QElapsedTimer elapsed;
         elapsed.start();

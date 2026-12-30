@@ -450,6 +450,54 @@ void SerialController::pumpTx()
         return;
     }
     while (true) {
+        // 无硬件回归模式：模拟打开和测试对端/回环不经过真实 QSerialPort，
+        // 仍在 IO 线程按入队顺序消费，并通过正常的 txCompleted 回到 UI 线程。
+        bool testPeer = false;
+        {
+            QMutexLocker locker(&m_testPeerMutex);
+            testPeer = m_testPeerActive;
+        }
+        const bool loopback = m_loopback.load();
+        if ((testPeer || loopback) && m_open.load() && !m_txShuttingDown.load()) {
+            SerialWriteQueue::Job job;
+            bool hasJob = false;
+            {
+                const std::lock_guard<std::mutex> lock(m_txMutex);
+                hasJob = m_txExclusiveDepth == 0 && m_txQueue != nullptr
+                    && m_txQueue->head(&job);
+            }
+            if (!hasJob) {
+                return;
+            }
+            {
+                const std::lock_guard<std::mutex> lock(m_txMutex);
+                if (m_txQueue == nullptr || !m_txQueue->head(&job)
+                    || !m_txQueue->takeHead(job.id)) {
+                    return;
+                }
+            }
+            if (testPeer) {
+                QByteArray response;
+                QMutexLocker locker(&m_testPeerMutex);
+                if (m_testPeerWrite) {
+                    response = m_testPeerWrite(job.data);
+                }
+                m_testPeerRx.append(response);
+            } else if (m_receiveQueue != nullptr) {
+                m_receiveQueue->enqueue(job.data, QDateTime::currentMSecsSinceEpoch(),
+                                        m_secondsPerByte.load());
+                QMetaObject::invokeMethod(this, &SerialController::dispatchReceived,
+                                          Qt::QueuedConnection);
+            }
+            const qint64 bytes = static_cast<qint64>(job.data.size());
+            QMetaObject::invokeMethod(this, [this, bytes, job]() {
+                if (!m_txShuttingDown.load()) {
+                    emit bytesWritten(bytes);
+                    emit txCompleted(bytes, job.echo, job.forceHex);
+                }
+            }, Qt::QueuedConnection);
+            continue;
+        }
         if (!m_port->isOpen() || !m_open.load() || m_txShuttingDown.load()) {
             return;
         }

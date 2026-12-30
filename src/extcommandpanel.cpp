@@ -183,7 +183,6 @@ public:
 
     void close()
     {
-        qInfo("[hover] close");
         if (m_timer != nullptr) {
             m_timer->stop();
         }
@@ -201,7 +200,6 @@ protected:
             return false;
         }
         const QEvent::Type kind = event->type();
-        qInfo("[hover] event %d", int(kind));
         if (kind == QEvent::Enter) {
             m_timer->start();
         } else if (kind == QEvent::Leave || kind == QEvent::MouseButtonPress || kind == QEvent::Move
@@ -214,7 +212,6 @@ protected:
 private:
     void showPopup()
     {
-        qInfo("[hover] showPopup popup=%d", m_popup != nullptr);
         if (m_popup != nullptr || m_text.isEmpty()) {
             return;
         }
@@ -499,7 +496,6 @@ void ExtCommandPreview::applyFont(const QFont &font)
 bool ExtCommandPreview::eventFilter(QObject *watched, QEvent *event)
 {
     const QEvent::Type kind = event->type();
-    qInfo("[preview] filter %s type=%d", watched->metaObject()->className(), int(kind));
     if (auto *button = qobject_cast<ExtSendButton *>(watched)) {
         if (kind == QEvent::Enter) {
             // 仅连接当前按钮：滚动、重排或下次进入时关闭旧提示。
@@ -537,7 +533,6 @@ bool ExtCommandPreview::eventFilter(QObject *watched, QEvent *event)
 
 void ExtCommandPreview::stop()
 {
-    qInfo("[preview] stop editor=%d", m_editor != nullptr);
     if (m_delay != nullptr) {
         m_delay->stop();
     }
@@ -560,7 +555,6 @@ void ExtCommandPreview::forgetEditor(QLineEdit *editor)
 
 void ExtCommandPreview::scheduleReposition()
 {
-    qInfo("[preview] scheduleReposition editor=%d", m_editor != nullptr);
     // 滚动和重排只移动祖先控件，数字按钮自身可能收不到 Move 或 Leave。
     if (m_closeHints) {
         m_closeHints();
@@ -572,9 +566,6 @@ void ExtCommandPreview::scheduleReposition()
 
 void ExtCommandPreview::reposition()
 {
-    QLineEdit *dbgEditor = m_editor.data();
-    qInfo("[preview] reposition editor=%d inside=%d", dbgEditor != nullptr,
-          dbgEditor != nullptr && dbgEditor->rect().contains(dbgEditor->mapFromGlobal(QCursor::pos())));
     // 滚动、重排后即使鼠标没动，也不要在原位置留下过期内容。
     QLineEdit *editor = m_editor.data();
     if (editor == nullptr) {
@@ -589,14 +580,12 @@ void ExtCommandPreview::reposition()
 
 void ExtCommandPreview::refresh()
 {
-    qInfo("[preview] refresh delay=%d", m_delay != nullptr && m_delay->isActive());
     QLineEdit *editor = m_editor.data();
     if (editor == nullptr || (m_delay != nullptr && m_delay->isActive())) {
         return;
     }
     const QString text = editor->text();
     if (!editor->isVisible() || text.isEmpty()) {
-        qInfo("[preview] refresh hide empty/invisible");
         hide();
         return;
     }
@@ -628,7 +617,6 @@ void ExtCommandPreview::refresh()
         above += editor->y();
     }
     if (qMax(above, below) <= 0) {
-        qInfo("[preview] refresh hide no room above=%d below=%d", above, below);
         hide();
         return;
     }
@@ -636,8 +624,6 @@ void ExtCommandPreview::refresh()
     popupHeight = qMin(popupHeight, qMax(above, below));
     const int y = (above >= popupHeight) ? above - popupHeight : panel->height() - below;
     setGeometry(position.x(), y, row->width(), popupHeight);
-    qInfo("[preview] shown geom=%d,%d %dx%d row=%d,%d %dx%d", position.x(), y, row->width(), popupHeight,
-          position.x(), position.y(), row->width(), row->height());
     followCursor();
 }
 
@@ -1328,7 +1314,7 @@ void ExtCommandPanel::finishLoadSuccess()
 
 void ExtCommandPanel::loadFromDisk()
 {
-    const ExtPanel::Store::IndexResult indexResult = m_store.readIndex();
+    const ExtPanel::Store::IndexResult indexResult = m_store.ensureIndex();
     if (!indexResult.ok()) {
         enterLoadFailure(m_store.indexPath(), indexResult.status, indexResult.error);
         return;

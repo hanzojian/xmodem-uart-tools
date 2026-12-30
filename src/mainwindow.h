@@ -39,6 +39,7 @@ class WindowTitleBar;
 class XmodemDialog;
 class XmodemSession;
 class ReceiveTextExporter;
+namespace SharedData { class SharedDataWatcher; }
 
 class MainWindow final : public QMainWindow
 {
@@ -114,7 +115,7 @@ private:
     void onReconnectTick();
     void appendSystemMessage(const QString &text);
     void sendCurrent();
-    void sendBytes(const QByteArray &data);
+    bool sendBytes(const QByteArray &data);
     // 自动发送间隔（对齐 python SendPanel：解析失败/超范围时闪红并拒绝启动定时器）
     int intervalMs() const;
     void flashIntervalInput();
@@ -191,6 +192,9 @@ private:
     // 删除一条发送历史（按内容匹配），成功则落盘；供历史菜单的逐条删除按钮使用
     bool removeSendHistoryEntry(const QJsonObject &entry);
     void saveSendHistory() const;
+    bool reloadSearchHistoryFromDisk();
+    bool reloadSendHistoryFromDisk();
+    void setupSharedDataSync();
     QString currentLineEnding() const;
     void showXmodemDialog();
     void startXmodemBurn(const QString &filePath, quint32 startAddress, quint32 eraseLength,
@@ -263,7 +267,7 @@ private:
     void onSendTextChanged();
     void syncSendCrlfGhostFont();
     void updateSendCrlfGhost();
-    QString formatEchoBody(const QByteArray &data) const;
+    QString formatEchoBody(const QByteArray &data, bool forceHex) const;
     void updateSearchColorButton();
     void pickSearchColor();
     QColor searchHighlightColor() const;
@@ -317,6 +321,7 @@ private:
     DocumentSearch *m_search = nullptr;
     QVector<QPair<int, int>> m_searchMatches;
     QJsonArray m_sendHistory;
+    SharedData::SharedDataWatcher *m_sharedWatcher = nullptr;
     SendHistoryNavigator m_sendHistoryNavigator;
     bool m_applyingSendHistory = false;
     ReceiveTextExporter *m_receiveTextExporter = nullptr;

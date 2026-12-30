@@ -1339,6 +1339,7 @@ int main(int argc, char *argv[])
                    "double click without a fresh first press triggered history clear")) {
             return 1;
         }
+    }
     if (!runSearchAndHighlightTests()) {
         return 1;
     }

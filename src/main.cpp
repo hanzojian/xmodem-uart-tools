@@ -729,17 +729,18 @@ int main(int argc, char *argv[])
                 for (QPushButton *button : window.findChildren<QPushButton *>()) {
                     const QString tip = button->toolTip();
                     if (tip == QStringLiteral("上一条匹配") || tip == QStringLiteral("下一条匹配")
-                        || tip == QStringLiteral("清除检索历史") || tip == QStringLiteral("区分大小写")
+                        || tip == QStringLiteral("双击清空检索历史") || tip == QStringLiteral("区分大小写")
                         || tip == QStringLiteral("全字匹配") || tip == QStringLiteral("正则表达式")) {
                         searchTips.append(tip);
                     }
                 }
                 searchTips.sort();
-                const QStringList expectedSearch{
+                QStringList expectedSearch{
                     QStringLiteral("上一条匹配"), QStringLiteral("下一条匹配"),
                     QStringLiteral("全字匹配"), QStringLiteral("区分大小写"),
-                    QStringLiteral("正则表达式"), QStringLiteral("清除检索历史"),
+                    QStringLiteral("正则表达式"), QStringLiteral("双击清空检索历史"),
                 };
+                expectedSearch.sort();
                 const bool searchBarOk = searchTips == expectedSearch;
                 // 首次跳转应定位到最后一条匹配
                 QPushButton *nextButton = nullptr;
@@ -821,7 +822,7 @@ int main(int argc, char *argv[])
                 for (QPushButton *button : window.findChildren<QPushButton *>()) {
                     if (button->toolTip() == QStringLiteral("发送历史")) {
                         historyOverlay = button;
-                    } else if (button->toolTip() == QStringLiteral("清除发送历史")) {
+                    } else if (button->toolTip() == QStringLiteral("双击清空发送历史")) {
                         clearOverlay = button;
                     }
                 }
@@ -1147,7 +1148,8 @@ int main(int argc, char *argv[])
                     }
                 }
                 const QStringList expectedRail{
-                    QStringLiteral("清空接收区"), QStringLiteral("保存接收数据"),
+                    QStringLiteral("清空接收区"),
+                    QStringLiteral("保存接收数据到文件 (Ctrl+S)，右键设置自动保存日志"),
                     QStringLiteral("自动保存日志"), QStringLiteral("XMODEM 烧录"),
                     QStringLiteral("终端模式"), QStringLiteral("显示时间戳"),
                     QStringLiteral("HEX 显示"), QStringLiteral("自动滚动"),
@@ -1644,6 +1646,19 @@ int main(int argc, char *argv[])
                 auto *panel = window.findChild<QWidget *>("commandPanel");
                 bool structureOk = panel != nullptr;
                 bool hasTitle = false;
+                const auto doubleClick = [](QPushButton *button) {
+                    const QPointF local = button->rect().center();
+                    QMouseEvent press(QEvent::MouseButtonPress, local, local, Qt::LeftButton,
+                                      Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent release(QEvent::MouseButtonRelease, local, local, Qt::LeftButton,
+                                        Qt::NoButton, Qt::NoModifier);
+                    QMouseEvent dblclick(QEvent::MouseButtonDblClick, local, local, Qt::LeftButton,
+                                         Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(button, &press);
+                    QApplication::sendEvent(button, &release);
+                    QApplication::sendEvent(button, &dblclick);
+                    QApplication::sendEvent(button, &release);
+                };
                 // 面板默认隐藏（与原版一致），测量前先展开
                 QPushButton *extCmdToggle = nullptr;
                 for (QPushButton *button : window.findChildren<QPushButton *>()) {
@@ -1732,11 +1747,12 @@ int main(int argc, char *argv[])
                         QPushButton *rowAdd = nullptr;
                         for (QPushButton *button : panel->findChildren<QPushButton *>()) {
                             const QString tip = button->toolTip();
-                            if (tip == QStringLiteral("删除当前配置文件")) {
+                            if (tip == QStringLiteral("双击删除当前配置文件")
+                                || tip == QStringLiteral("双击重置当前配置文件")) {
                                 cfgDelete = button;
                             } else if (tip == QStringLiteral("新建配置文件")) {
                                 cfgAdd = button;
-                            } else if (tip == QStringLiteral("删除命令行")) {
+                            } else if (tip == QStringLiteral("双击删除命令行")) {
                                 rowDelete = button;
                             } else if (tip == QStringLiteral("在下方插入命令行")) {
                                 rowAdd = button;
@@ -1932,6 +1948,11 @@ int main(int argc, char *argv[])
                     // 回归防护（反向）：短文本时幽灵提示必须可见，避免「一律隐藏」式回归
                     bool ghostShownOk = false;
                     if (!inputsBefore.isEmpty()) {
+                        const int originalPanelWidth = panel->width();
+                        if (panel->width() < 420) {
+                            panel->resize(480, panel->height());
+                            QApplication::processEvents();
+                        }
                         QLineEdit *probeInput = inputsBefore.first();
                         const QString probeOriginal = probeInput->text();
                         probeInput->setText(QStringLiteral("AT"));
@@ -1942,6 +1963,8 @@ int main(int argc, char *argv[])
                             }
                         }
                         probeInput->setText(probeOriginal);
+                        QApplication::processEvents();
+                        panel->resize(originalPanelWidth, panel->height());
                         QApplication::processEvents();
                     }
                     structureOk = structureOk && ghostShownOk;
@@ -1977,8 +2000,8 @@ int main(int argc, char *argv[])
                             // 还原现场：删掉刚插入的行；saveCommands 有 200ms 防抖，此处不会落盘
                             QWidget *insertedRow = inserted->parentWidget();
                             for (QPushButton *button : insertedRow->findChildren<QPushButton *>()) {
-                                if (button->toolTip() == QStringLiteral("删除命令行")) {
-                                    button->click();
+                                if (button->toolTip() == QStringLiteral("双击删除命令行")) {
+                                    doubleClick(button);
                                     QApplication::processEvents();
                                     break;
                                 }
@@ -2005,7 +2028,7 @@ int main(int argc, char *argv[])
                     QPushButton *lastDelete = nullptr;
                     int lowestY = -1;
                     for (QPushButton *button : panel->findChildren<QPushButton *>()) {
-                        if (button->toolTip() != QStringLiteral("删除命令行")) {
+                        if (button->toolTip() != QStringLiteral("双击删除命令行")) {
                             continue;
                         }
                         const int y = button->mapTo(panel, QPoint(0, 0)).y();
@@ -2017,7 +2040,7 @@ int main(int argc, char *argv[])
                     if (lastDelete == nullptr) {
                         break;
                     }
-                    lastDelete->click();
+                    doubleClick(lastDelete);
                     QApplication::processEvents();
                 }
                 if (extCmdToggle != nullptr && !wasEnabled) {

@@ -120,6 +120,30 @@ public:
     // 读取并校验索引；索引丢失但目录里已有 cmd_*.json 时视为损坏（不能当成新配置覆盖）。
     IndexResult readIndex() const { return parseIndexFile(); }
 
+    // 首次运行时在锁内落盘默认索引。已有命令行文件但索引缺失时不重建，保留原始数据。
+    IndexResult ensureIndex() const
+    {
+        Status lockStatus = Status::Ok;
+        QString lockError;
+        LockGuard guard(lockPath(), 12, lockStatus, lockError);
+        if (!guard.locked()) {
+            IndexResult result;
+            result.status = lockStatus;
+            result.error = lockError;
+            return result;
+        }
+        IndexResult result = parseIndexFile();
+        if (!result.ok() || QFileInfo::exists(m_indexPath)) {
+            return result;
+        }
+        QString error;
+        if (!writeIndex(result.index, &error)) {
+            result.status = Status::IoError;
+            result.error = error;
+        }
+        return result;
+    }
+
     // 读取某份配置的命令行；文件不存在视为空列表。旧行没有 id 时得到 legacy-<序号>。
     RowsResult readRows(int id) const
     {

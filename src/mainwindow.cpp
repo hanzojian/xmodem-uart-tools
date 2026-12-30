@@ -9,6 +9,7 @@
 #include "rxtextformat.h"
 #include "receivetextexport.h"
 #include "sendinputedit.h"
+#include "shareddata.h"
 #include "terminalview.h"
 #include "themeddialog.h"
 #include "windowtitlebar.h"
@@ -589,6 +590,18 @@ MainWindow::MainWindow(QWidget *parent)
     connect(&m_serial, &SerialController::bytesWritten, this, [this](qint64 count) {
         m_txBytes += static_cast<quint64>(qMax<qint64>(0, count));
         updateCounterLabel();
+    });
+    connect(&m_serial, &SerialController::txCompleted, this,
+            [this](qint64, const QByteArray &echoed, bool forceHex) {
+        if (echoed.isEmpty()) {
+            return;
+        }
+        const QString text = QStringLiteral("TX->>> %1").arg(formatEchoBody(echoed, forceHex));
+        if (m_terminalMode) {
+            m_receiveView->appendSystemText(text);
+        } else {
+            appendDisplayLine(text, QColor("#FF5100"));
+        }
     });
     connect(&m_serial, &SerialController::stateChanged, this, [this](bool open, const QString &message) {
         // 分支与顺序严格对齐 python 版 MainWindow._on_state_changed
@@ -1509,6 +1522,7 @@ void MainWindow::buildUi()
     auto *findShortcut = new QShortcut(QKeySequence::Find, this);
     connect(findShortcut, &QShortcut::activated, this, &MainWindow::onFindShortcut);
     loadSearchHistory();
+    setupSharedDataSync();
     connect(m_autoSendCheck, &QPushButton::toggled, this, [this](bool enabled) {
         if (!enabled) {
             m_autoSendTimer->stop();
@@ -1537,7 +1551,11 @@ void MainWindow::buildUi()
         }
         m_autoSendTimer->start(interval);
     });
-    connect(m_autoSendTimer, &QTimer::timeout, this, &MainWindow::sendCurrent);
+    connect(m_autoSendTimer, &QTimer::timeout, this, [this]() {
+        if (m_serial.txIdle()) {
+            sendCurrent();
+        }
+    });
     connect(m_timestampCheck, &QPushButton::toggled, this,
             [this](bool enabled) {
                 m_config.setValue("ts_enabled", enabled);
@@ -3043,38 +3061,40 @@ void MainWindow::sendCurrent()
         sendBytes(data);
         return;
     }
-    sendBytes(data);
-    recordSendHistory();
+    if (sendBytes(data)) {
+        recordSendHistory();
+    }
 }
 
-void MainWindow::sendBytes(const QByteArray &data)
+bool MainWindow::sendBytes(const QByteArray &data)
 {
     // 定时发送和终端键入不会经过已禁用的发送按钮。
     if (m_xmodemSession->isBusy()) {
-        return;
+        return false;
     }
     if (!m_serial.isOpen()) {
         flashPortButton();
-        return;
+        return false;
     }
     if (data.isEmpty()) {
-        return;
+        return false;
     }
-    m_serial.write(data);
-    // 与原版 _on_send 一致：终端模式下由终端自身回显输入，不再重复回显
-    if (m_terminalMode) {
-        return;
+    // 入队时冻结回显格式与 HEX 选项；实际写出后才由 txCompleted 回显和计数，
+    // 避免界面选项或模式在异步写入期间改变造成错位。
+    const bool echo = !m_terminalMode && m_echoCheck->isChecked();
+    const bool forceHex = m_sendHexCheck->isChecked();
+    if (m_serial.enqueueTx(data, echo, forceHex) == 0) {
+        appendSystemMessage(QStringLiteral("发送队列已满或串口正在执行独占操作，本次未发送"));
+        return false;
     }
-    if (m_echoCheck->isChecked()) {
-        appendDisplayLine(QStringLiteral("TX->>> %1").arg(formatEchoBody(data)), QColor("#FF5100"));
-    }
+    return true;
 }
 
-QString MainWindow::formatEchoBody(const QByteArray &data) const
+QString MainWindow::formatEchoBody(const QByteArray &data, bool forceHex) const
 {
     // 对齐 python receive_panel._format_echo_body：HEX 模式直接输出十六进制；
     // 文本模式固定按 UTF-8 解码（不受接收编码影响），并把换行符替换成可视图标 ⤶
-    if (m_sendHexCheck->isChecked()) {
+    if (forceHex) {
         return EncodingUtils::formatHex(data);
     }
     QString text = EncodingUtils::decode(data, QStringLiteral("UTF-8"));
@@ -4204,10 +4224,49 @@ void MainWindow::saveSearchHistory() const
     for (const QString &item : m_searchHistory) {
         array.append(item);
     }
-    QFile file(QDir(directory).filePath("history.json"));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(array).toJson(QJsonDocument::Indented));
+    const QString path = QDir(directory).filePath("history.json");
+    SharedData::JsonLock lock;
+    if (!lock.lock(path, {})) {
+        return;
     }
+    SharedData::atomicWriteJsonArray(path, array);
+}
+
+bool MainWindow::reloadSearchHistoryFromDisk()
+{
+    if (m_searchHistoryDirty || m_searchHistorySaveTimer->isActive()) {
+        return false;
+    }
+    QFile file(QDir(m_config.configRoot()).filePath("search-history/history.json"));
+    if (!file.exists()) {
+        return true;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isArray()) {
+        return false;
+    }
+    QStringList loaded;
+    for (const QJsonValue &value : document.array()) {
+        if (!value.isString()) {
+            return false;
+        }
+        const QString item = value.toString().trimmed();
+        if (!item.isEmpty() && !loaded.contains(item) && loaded.size() < 32) {
+            loaded.append(item);
+        }
+    }
+    if (loaded == m_searchHistory) {
+        return true;
+    }
+    m_searchHistory = loaded;
+    if (m_searchHistoryIndex >= m_searchHistory.size()) {
+        m_searchHistoryIndex = -1;
+    }
+    refreshSearchComboItems();
+    return true;
 }
 
 void MainWindow::scheduleSearchHistorySave()
@@ -4734,10 +4793,59 @@ void MainWindow::saveSendHistory() const
 {
     const QString directory = QDir(m_config.configRoot()).filePath("tx-history");
     QDir().mkpath(directory);
-    QFile file(QDir(directory).filePath("history.json"));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(m_sendHistory).toJson(QJsonDocument::Indented));
+    const QString path = QDir(directory).filePath("history.json");
+    SharedData::JsonLock lock;
+    if (!lock.lock(path, {})) {
+        return;
     }
+    SharedData::atomicWriteJsonArray(path, m_sendHistory);
+}
+
+bool MainWindow::reloadSendHistoryFromDisk()
+{
+    QFile file(QDir(m_config.configRoot()).filePath("tx-history/history.json"));
+    if (!file.exists()) {
+        return true;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isArray()) {
+        return false;
+    }
+    const QJsonArray loaded = document.array();
+    if (loaded == m_sendHistory) {
+        return true;
+    }
+    m_sendHistory = loaded;
+    // 候选更新时不改正在编辑的草稿；仅丢弃旧的导航位置，避免索引指向另一条记录。
+    resetSendHistoryNavigation();
+    return true;
+}
+
+void MainWindow::setupSharedDataSync()
+{
+    const QString root = m_config.configRoot();
+    m_sharedWatcher = new SharedData::SharedDataWatcher(this);
+    m_sharedWatcher->addDirectory(QDir(root).filePath("cmd"), [this]() {
+        return m_commandPanel != nullptr && m_commandPanel->syncFromDisk();
+    });
+    m_sharedWatcher->addDirectory(QDir(root).filePath("search-history"), [this]() {
+        return reloadSearchHistoryFromDisk();
+    });
+    m_sharedWatcher->addDirectory(QDir(root).filePath("tx-history"), [this]() {
+        return reloadSendHistoryFromDisk();
+    });
+    m_sharedWatcher->addDirectory(root, [this]() {
+        if (m_closing || m_config.hasPendingChanges()) {
+            return false;
+        }
+        m_config.discardPendingChanges();
+        applyKeywordHighlight();
+        return true;
+    });
+    m_sharedWatcher->start();
 }
 
 void MainWindow::openPythonScriptDialog()

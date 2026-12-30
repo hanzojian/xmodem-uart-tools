@@ -26,6 +26,8 @@ set(UART_TOOL_SOURCES
     src/appconfig.h
     src/asynclogwriter.cpp
     src/asynclogwriter.h
+    src/commandstore.cpp
+    src/commandstore.h
     src/diagnostics.cpp
     src/diagnostics.h
     src/docsearch.cpp
@@ -49,6 +51,10 @@ set(UART_TOOL_SOURCES
     src/serialcontroller.h
     src/serialreceivequeue.cpp
     src/serialreceivequeue.h
+    src/serialwritequeue.cpp
+    src/serialwritequeue.h
+    src/shareddata.cpp
+    src/shareddata.h
     src/terminalview.cpp
     src/terminalview.h
     src/themeddialog.cpp
@@ -111,6 +117,8 @@ if(BUILD_TESTING)
         src/serialcontroller.h
         src/serialreceivequeue.cpp
         src/serialreceivequeue.h
+        src/serialwritequeue.cpp
+        src/serialwritequeue.h
         src/terminalview.cpp
         src/terminalview.h
         src/xmodemsession.cpp
@@ -130,4 +138,37 @@ if(BUILD_TESTING)
     add_test(NAME uart-tool-receive-tests COMMAND uart-tool-receive-tests)
     add_test(NAME uart-tool-xmodem-tests COMMAND uart-tool-receive-tests --xmodem-sim)
     set_tests_properties(uart-tool-receive-tests uart-tool-xmodem-tests PROPERTIES TIMEOUT 120)
+    qt_add_executable(uart-tool-shared-data-tests
+        tests/shareddata_tests.cpp
+        src/appconfig.cpp src/appconfig.h
+        src/asynclogwriter.cpp src/asynclogwriter.h
+        src/commandstore.cpp src/commandstore.h
+        src/shareddata.cpp src/shareddata.h
+    )
+    target_include_directories(uart-tool-shared-data-tests PRIVATE src)
+    target_link_libraries(uart-tool-shared-data-tests PRIVATE Qt6::Core)
+    add_test(NAME uart-tool-shared-data-tests COMMAND uart-tool-shared-data-tests)
+    set_tests_properties(uart-tool-shared-data-tests PROPERTIES TIMEOUT 120)
+    qt_add_executable(uart-tool-serial-tx-tests
+        tests/serialwritequeue_tests.cpp
+        src/serialwritequeue.cpp src/serialwritequeue.h
+        src/serialcontroller.cpp src/serialcontroller.h
+        src/serialreceivequeue.cpp src/serialreceivequeue.h
+    )
+    target_include_directories(uart-tool-serial-tx-tests PRIVATE src)
+    target_link_libraries(uart-tool-serial-tx-tests PRIVATE Qt6::Core Qt6::SerialPort)
+    add_test(NAME uart-tool-serial-tx-tests COMMAND uart-tool-serial-tx-tests)
+    set_tests_properties(uart-tool-serial-tx-tests PROPERTIES TIMEOUT 120)
+    qt_add_executable(uart-tool-ext-panel-tests
+        tests/extpanel_tests.cpp
+        src/appconfig.cpp src/appconfig.h
+        src/diagnostics.cpp src/diagnostics.h
+        src/encodingutils.cpp src/encodingutils.h
+        src/extcommandpanel.cpp src/extcommandpanel.h
+        src/shareddata.cpp src/shareddata.h
+    )
+    target_include_directories(uart-tool-ext-panel-tests PRIVATE src)
+    target_link_libraries(uart-tool-ext-panel-tests PRIVATE Qt6::Core Qt6::Widgets)
+    add_test(NAME uart-tool-ext-panel-tests COMMAND uart-tool-ext-panel-tests)
+    set_tests_properties(uart-tool-ext-panel-tests PROPERTIES TIMEOUT 120)
 endif()
