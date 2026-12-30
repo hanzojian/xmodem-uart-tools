@@ -6,6 +6,15 @@
 #include <QFileInfo>
 #include <QMutexLocker>
 
+namespace {
+
+// Windows 下日志文件可能被其他进程（杀毒、编辑器、实时查看工具）短暂独占打开；
+// 打开失败时在约 500ms 内退避重试，避免一次占用就永久停掉自动保存。
+constexpr int OpenRetryCount = 20;
+constexpr unsigned long OpenRetryDelayMs = 25;
+
+} // namespace
+
 AsyncLogWriter::AsyncLogWriter(const QString &path)
     : m_path(path)
 {
@@ -28,13 +37,16 @@ bool AsyncLogWriter::write(const QByteArray &payload)
     return true;
 }
 
+void AsyncLogWriter::requestClose()
+{
+    QMutexLocker lock(&m_mutex);
+    m_closing = true;
+    m_ready.wakeOne();
+}
+
 bool AsyncLogWriter::closeAndWait(unsigned long timeoutMs)
 {
-    {
-        QMutexLocker lock(&m_mutex);
-        m_closing = true;
-        m_ready.wakeOne();
-    }
+    requestClose();
     return wait(timeoutMs);
 }
 
@@ -42,6 +54,17 @@ QString AsyncLogWriter::errorMessage() const
 {
     const QMutexLocker lock(&m_mutex);
     return m_error;
+}
+
+bool AsyncLogWriter::isFinished() const
+{
+    return !isRunning();
+}
+
+qsizetype AsyncLogWriter::pendingBytes() const
+{
+    const QMutexLocker lock(&m_mutex);
+    return m_pending.size();
 }
 
 void AsyncLogWriter::fail(const QString &message)
@@ -55,6 +78,29 @@ void AsyncLogWriter::fail(const QString &message)
     emit failed(message);
 }
 
+bool AsyncLogWriter::openWithRetry(QFile &file, QString *error)
+{
+    for (int attempt = 0; attempt < OpenRetryCount; ++attempt) {
+        if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            return true;
+        }
+        if (error != nullptr) {
+            *error = file.errorString();
+        }
+        bool closing = false;
+        {
+            const QMutexLocker lock(&m_mutex);
+            closing = m_closing;
+        }
+        // 已经请求关闭时不再等待占用结束，直接报告最后一次错误。
+        if (closing || attempt + 1 >= OpenRetryCount) {
+            return false;
+        }
+        msleep(OpenRetryDelayMs);
+    }
+    return false;
+}
+
 void AsyncLogWriter::run()
 {
     if (!QDir().mkpath(QFileInfo(m_path).absolutePath())) {
@@ -62,8 +108,9 @@ void AsyncLogWriter::run()
         return;
     }
     QFile file(m_path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-        fail(file.errorString());
+    QString openError;
+    if (!openWithRetry(file, &openError)) {
+        fail(openError.isEmpty() ? QStringLiteral("无法打开日志文件: %1").arg(m_path) : openError);
         return;
     }
     QElapsedTimer flushTimer;
@@ -96,6 +143,11 @@ void AsyncLogWriter::run()
             flushTimer.restart();
         }
         if (closing) {
+            // 关闭前确保所有已出队数据都已落盘；QFile 析构时会关闭句柄。
+            if (dirty && !file.flush()) {
+                fail(file.errorString());
+            }
+            file.close();
             return;
         }
     }
