@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QMetaObject>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QThread>
 
@@ -22,7 +23,10 @@ double stopBitsValue(const QString &value)
 }
 
 SerialController::SerialController(QObject *parent)
-    : QObject(parent), m_port(new QSerialPort), m_receiveQueue(new SerialReceiveQueue)
+    : QObject(parent)
+    , m_port(new QSerialPort)
+    , m_receiveQueue(new SerialReceiveQueue)
+    , m_txQueue(new SerialWriteQueue)
 {
     m_port->moveToThread(&m_ioThread);
     connect(m_port, &QSerialPort::readyRead, m_port, [this]() {
@@ -39,6 +43,10 @@ SerialController::SerialController(QObject *parent)
     connect(this, &SerialController::receiveQueueReady,
             this, &SerialController::dispatchReceived, Qt::QueuedConnection);
     connect(m_port, &QSerialPort::bytesWritten, this, &SerialController::bytesWritten);
+    // 队列完成必须由 IO 线程的字节完成通知驱动，不能依赖 UI 线程等待。
+    connect(m_port, &QSerialPort::bytesWritten, m_port, [this](qint64 count) {
+        handleTxBytesWritten(count);
+    });
     connect(m_port, &QSerialPort::errorOccurred, [this](QSerialPort::SerialPortError error) {
         if (error == QSerialPort::NoError || error == QSerialPort::NotOpenError
             || error == QSerialPort::TimeoutError || error == QSerialPort::UnsupportedOperationError) {
@@ -54,6 +62,14 @@ SerialController::SerialController(QObject *parent)
         // 句柄的实际释放由 close() 完成：此回调仍在 Qt 串口通知处理中，直接 close() 会访问已释放资源。
         m_open.store(false);
         m_readPaused.store(false);
+        // 断线/错误后异步队列不再泵送，尚未写完的异步项全部作废（不上报 txCompleted）。
+        {
+            const std::lock_guard<std::mutex> lock(m_txMutex);
+            if (m_txQueue != nullptr) {
+                m_txQueue->clear();
+            }
+        }
+        resetActiveTxInPortThread(false);
         emit stateChanged(false, QStringLiteral("读取异常: ") + message);
     });
     m_ioThread.start();
@@ -61,19 +77,35 @@ SerialController::SerialController(QObject *parent)
 
 SerialController::~SerialController()
 {
-    if (m_port != nullptr && m_ioThread.isRunning()) {
-        QMetaObject::invokeMethod(m_port, [this]() {
-            if (m_port->isOpen()) {
-                m_port->close();
-            }
+    m_txShuttingDown.store(true);
+    m_open.store(false);
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        if (m_txQueue != nullptr) {
+            m_txQueue->clear();
+        }
+    }
+    if (m_port != nullptr) {
+        if (m_ioThread.isRunning()) {
+            QMetaObject::invokeMethod(m_port, [this]() {
+                resetActiveTxInPortThread(false);
+                if (m_port->isOpen()) {
+                    m_port->close();
+                }
+                delete m_port;
+                m_port = nullptr;
+            }, Qt::BlockingQueuedConnection);
+        } else {
             delete m_port;
             m_port = nullptr;
-        }, Qt::BlockingQueuedConnection);
+        }
     }
     m_ioThread.quit();
     m_ioThread.wait();
     delete m_receiveQueue;
     m_receiveQueue = nullptr;
+    delete m_txQueue;
+    m_txQueue = nullptr;
 }
 
 bool SerialController::open(const QString &portName, qint32 baudRate, int dataBits,
@@ -124,16 +156,31 @@ bool SerialController::close()
     // 必须真正关闭，否则重连时会因端口被自己占用而一直打开失败。
     const bool wasOpen = m_open.exchange(false);
     m_readPaused.store(false);
-    QMetaObject::invokeMethod(m_port, [this]() {
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        if (m_txQueue != nullptr) {
+            m_txQueue->clear();
+        }
+    }
+    const auto closeInPortThread = [this]() {
+        if (m_port == nullptr) {
+            return;
+        }
+        resetActiveTxInPortThread(true);
         if (m_port->isOpen()) {
             m_port->close();
         }
-    }, Qt::BlockingQueuedConnection);
+    };
+    if (inPortThread()) {
+        closeInPortThread();
+    } else if (m_ioThread.isRunning()) {
+        QMetaObject::invokeMethod(m_port, closeInPortThread, Qt::BlockingQueuedConnection);
+    }
     if (wasOpen) {
         emit stateChanged(false, QStringLiteral("已断开"));
     }
     // 对齐 python SerialWorker.close：返回「线程/句柄都已停止」，供主窗口决定是否继续关闭
-    return !m_port->isOpen();
+    return m_port == nullptr || !m_port->isOpen();
 }
 
 qint64 SerialController::write(const QByteArray &data)
@@ -290,11 +337,17 @@ qint64 SerialController::writeSync(const QByteArray &data, int timeoutMs)
                                   Qt::QueuedConnection);
         return data.size();
     }
+    // 旧的同步/独占写入口：先停止异步队列并清掉尚未写出的异步项（含端口输出缓冲），
+    // 执行期间拒绝新的异步入队，结束后才恢复泵送，避免同步数据与异步队列交错。
+    beginExclusiveTx();
+    const auto exclusive = qScopeGuard([this]() { endExclusiveTx(); });
     if (!inPortThread()) {
         qint64 written = -1;
-        QMetaObject::invokeMethod(m_port, [this, data, timeoutMs, &written]() {
-            written = writeSync(data, timeoutMs);
-        }, Qt::BlockingQueuedConnection);
+        if (m_port != nullptr) {
+            QMetaObject::invokeMethod(m_port, [this, data, timeoutMs, &written]() {
+                written = writeSync(data, timeoutMs);
+            }, Qt::BlockingQueuedConnection);
+        }
         return written;
     }
     if (!m_port->isOpen()) {
@@ -328,6 +381,10 @@ bool SerialController::executeExclusive(const std::function<void(QSerialPort *)>
     if (!m_open.load() || m_port == nullptr || !operation) {
         return false;
     }
+    // 独占执行前停止异步队列：清空待写项与在写项的未写出部分，并阻止新的异步入队。
+    // 这样 XMODEM/脚本直接操作 QSerialPort 时不会与后台发送队列交错。
+    beginExclusiveTx();
+    const auto exclusive = qScopeGuard([this]() { endExclusiveTx(); });
     if (inPortThread()) {
         operation(m_port);
         return true;
@@ -336,6 +393,270 @@ bool SerialController::executeExclusive(const std::function<void(QSerialPort *)>
         operation(m_port);
     }, Qt::BlockingQueuedConnection);
     return true;
+}
+
+qint64 SerialController::enqueueTx(const QByteArray &data, bool echo, bool forceHex)
+{
+    if (data.isEmpty() || m_txShuttingDown.load()) {
+        return 0;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        if (!m_open.load() || m_txExclusiveDepth > 0 || m_txQueue == nullptr
+            || !m_txQueue->enqueue(data, echo, forceHex)) {
+            return 0;
+        }
+    }
+    scheduleTxPump();
+    return static_cast<qint64>(data.size());
+}
+
+bool SerialController::txIdle() const
+{
+    const std::lock_guard<std::mutex> lock(m_txMutex);
+    return m_txQueue == nullptr || m_txQueue->isEmpty();
+}
+
+qsizetype SerialController::pendingTxItems() const
+{
+    const std::lock_guard<std::mutex> lock(m_txMutex);
+    return m_txQueue != nullptr ? m_txQueue->itemCount() : 0;
+}
+
+qsizetype SerialController::pendingTxBytes() const
+{
+    const std::lock_guard<std::mutex> lock(m_txMutex);
+    return m_txQueue != nullptr ? m_txQueue->pendingBytes() : 0;
+}
+
+void SerialController::scheduleTxPump()
+{
+    if (m_port == nullptr || m_txShuttingDown.load()) {
+        return;
+    }
+    bool expected = false;
+    if (!m_txPumpScheduled.compare_exchange_strong(expected, true)) {
+        return;
+    }
+    QMetaObject::invokeMethod(m_port, [this]() {
+        m_txPumpScheduled.store(false);
+        pumpTx();
+    }, Qt::QueuedConnection);
+}
+
+void SerialController::pumpTx()
+{
+    if (m_port == nullptr || !inPortThread()) {
+        return;
+    }
+    while (true) {
+        if (!m_port->isOpen() || !m_open.load() || m_txShuttingDown.load()) {
+            return;
+        }
+        if (m_txActiveId == 0) {
+            // 之前的同步写可能还在端口写缓冲里；等它排空再开始异步项，避免
+            // bytesWritten 计数混入不属于当前项的字节。
+            if (m_port->bytesToWrite() > 0) {
+                return;
+            }
+            SerialWriteQueue::Job job;
+            bool hasJob = false;
+            {
+                const std::lock_guard<std::mutex> lock(m_txMutex);
+                hasJob = m_txExclusiveDepth == 0 && m_txQueue != nullptr
+                    && m_txQueue->head(&job);
+            }
+            if (!hasJob) {
+                return;
+            }
+            m_txActiveId = job.id;
+            m_txActiveData = job.data;
+            m_txAccepted = 0;
+            m_txWritten = 0;
+        }
+        if (m_txAccepted >= m_txActiveData.size()) {
+            // 已全部交给 QSerialPort，等待 bytesWritten；若通知已在 write() 内到达则在此完成。
+            if (m_txWritten >= m_txActiveData.size()) {
+                completeActiveTx();
+                continue;
+            }
+            return;
+        }
+
+        const qsizetype remaining = m_txActiveData.size() - m_txAccepted;
+        // 非阻塞：只把数据交给 QSerialPort 的内部写缓冲，不在 UI 线程等待。
+        m_txInPortWrite = true;
+        const qint64 accepted = m_port->write(m_txActiveData.constData() + m_txAccepted, remaining);
+        m_txInPortWrite = false;
+        if (accepted < 0) {
+            failActiveTx();
+            return;
+        }
+        if (accepted > 0) {
+            m_txAccepted += static_cast<qsizetype>(qMin<qint64>(accepted, remaining));
+        }
+        if (m_txWritten >= m_txActiveData.size()) {
+            completeActiveTx();
+            continue;
+        }
+        if (accepted <= 0) {
+            // QSerialPort 写缓冲暂时收不下：等 bytesWritten 再泵送；若端口里已无任何
+            // 待写字节却仍返回 0，则用 0ms 定时器重试，避免一直停在这里。
+            if (m_port->bytesToWrite() == 0) {
+                QTimer::singleShot(0, m_port, [this]() {
+                    if (m_port != nullptr && m_txActiveId != 0) {
+                        pumpTx();
+                    }
+                });
+            }
+            return;
+        }
+        if (m_txAccepted >= m_txActiveData.size()) {
+            return;
+        }
+        // 只接收了部分字节：继续把余下字节交给 QSerialPort，直到全部接收或缓冲满。
+    }
+}
+
+void SerialController::handleTxBytesWritten(qint64 count)
+{
+    if (m_port == nullptr) {
+        return;
+    }
+    if (m_txActiveId == 0) {
+        // 队列之外（同步写）的字节完成：若端口已排空且异步队列有数据则恢复泵送。
+        if (m_port->bytesToWrite() == 0) {
+            pumpTx();
+        }
+        return;
+    }
+    if (count <= 0) {
+        return;
+    }
+    m_txWritten += static_cast<qsizetype>(count);
+    if (m_txInPortWrite) {
+        // bytesWritten 在 write() 调用内部同步到达：交给 pumpTx() 返回后判断是否完成。
+        return;
+    }
+    if (m_txWritten >= m_txActiveData.size()) {
+        completeActiveTx();
+        pumpTx();
+    } else if (m_txAccepted < m_txActiveData.size()) {
+        pumpTx();
+    }
+}
+
+void SerialController::completeActiveTx()
+{
+    SerialWriteQueue::Job completed;
+    bool popped = false;
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        // 只有队首仍是当前在写项时才算完成；close()/错误清理/独占入口已清空队列时
+        // takeHead 失败，该项按取消处理，不上报 txCompleted。
+        if (m_txQueue != nullptr && m_txQueue->head(&completed)
+            && completed.id == m_txActiveId) {
+            popped = m_txQueue->takeHead(m_txActiveId);
+        }
+    }
+    m_txActiveId = 0;
+    m_txActiveData.clear();
+    m_txAccepted = 0;
+    m_txWritten = 0;
+    m_txInPortWrite = false;
+    if (!popped) {
+        return;
+    }
+    const qint64 bytes = static_cast<qint64>(completed.data.size());
+    const QByteArray echoed = completed.echo;
+    const bool forceHex = completed.forceHex;
+    // 回到控制器所在线程（UI 线程）发信号；退出时该排队调用随对象销毁一起丢弃。
+    QMetaObject::invokeMethod(this, [this, bytes, echoed, forceHex]() {
+        if (!m_txShuttingDown.load()) {
+            emit txCompleted(bytes, echoed, forceHex);
+        }
+    }, Qt::QueuedConnection);
+}
+
+void SerialController::failActiveTx()
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        if (m_txQueue != nullptr) {
+            m_txQueue->clear();
+        }
+    }
+    resetActiveTxInPortThread(false);
+}
+
+void SerialController::resetActiveTxInPortThread(bool purgeOutput)
+{
+    m_txActiveId = 0;
+    m_txActiveData.clear();
+    m_txAccepted = 0;
+    m_txWritten = 0;
+    m_txInPortWrite = false;
+    if (purgeOutput && m_port != nullptr && m_port->isOpen()) {
+        // 丢弃 QSerialPort 内部尚未写出的输出，避免被取消的异步项（或同步写残留）
+        // 在独占流程开始后继续发出去。
+        m_port->clear(QSerialPort::Output);
+    }
+}
+
+void SerialController::beginExclusiveTx()
+{
+    {
+        std::unique_lock<std::mutex> lock(m_txMutex);
+        while (m_txExclusiveTransition) {
+            m_txExclusiveCondition.wait(lock);
+        }
+        if (m_txExclusiveDepth > 0) {
+            // 嵌套独占（例如 executeExclusive 回调内再调用 writeSync）：不重复清理。
+            ++m_txExclusiveDepth;
+            return;
+        }
+        m_txExclusiveDepth = 1;
+        m_txExclusiveTransition = true;
+        if (m_txQueue != nullptr) {
+            m_txQueue->clear();
+        }
+    }
+    // 在 IO 线程复位在写状态并清掉端口输出缓冲，确保同步写/独占操作开始前
+    // 后台异步发送已经完全停止。
+    if (m_port != nullptr) {
+        if (inPortThread()) {
+            resetActiveTxInPortThread(true);
+        } else if (m_ioThread.isRunning()) {
+            QMetaObject::invokeMethod(m_port, [this]() {
+                resetActiveTxInPortThread(true);
+            }, Qt::BlockingQueuedConnection);
+        }
+    }
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        m_txExclusiveTransition = false;
+    }
+    m_txExclusiveCondition.notify_all();
+}
+
+void SerialController::endExclusiveTx()
+{
+    bool notify = false;
+    bool shouldPump = false;
+    {
+        const std::lock_guard<std::mutex> lock(m_txMutex);
+        if (m_txExclusiveDepth > 0) {
+            --m_txExclusiveDepth;
+        }
+        notify = m_txExclusiveDepth == 0;
+        shouldPump = notify && m_txQueue != nullptr && !m_txQueue->isEmpty();
+    }
+    if (notify) {
+        m_txExclusiveCondition.notify_all();
+    }
+    if (shouldPump) {
+        scheduleTxPump();
+    }
 }
 
 void SerialController::setDtr(bool enabled)

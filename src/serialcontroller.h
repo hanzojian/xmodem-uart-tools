@@ -4,6 +4,7 @@
 #include <QMutex>
 #include <QObject>
 
+#include <condition_variable>
 #include <functional>
 #include <QSerialPort>
 #include <QThread>
@@ -14,6 +15,7 @@
 #include <mutex>
 
 #include "serialreceivequeue.h"
+#include "serialwritequeue.h"
 
 class SerialReceiveQueue;
 
@@ -22,6 +24,9 @@ class SerialController final : public QObject
     Q_OBJECT
 
 public:
+    static constexpr qsizetype TxQueueMaxItems = SerialWriteQueue::MaxItems;
+    static constexpr qsizetype TxQueueMaxBytes = SerialWriteQueue::MaxBytes;
+
     struct Settings {
         QString portName;
         qint32 baudRate = 115200;
@@ -51,6 +56,16 @@ public:
     qint64 writeSync(const QByteArray &data, int timeoutMs = 1000);
     bool resetInputBuffer();
     bool executeExclusive(const std::function<void(QSerialPort *)> &operation);
+    // 异步有序发送队列（语义对齐 Easycom SerialWorker.send），可从任意线程调用：
+    // - data 为空、串口未打开、队列已满或正在执行独占流程时返回 0，本次不发送；
+    // - 成功时返回已入队字节数（data.size()），整包真正写完后在对象所在线程发出 txCompleted；
+    // - 队列上限 1024 项 / 1 MiB（项数与字节数都包含正在写出的队首）；空队列允许单条超限大包。
+    qint64 enqueueTx(const QByteArray &data, bool echo = false, bool forceHex = false);
+    // 没有待写或正在写出的异步发送。正在写出的队首直到整包写完才算空闲。
+    bool txIdle() const;
+    // 尚未写完的异步发送项数/字节数（包含正在写出的队首）。
+    qsizetype pendingTxItems() const;
+    qsizetype pendingTxBytes() const;
     void setDtr(bool enabled);
     void setRts(bool enabled);
     bool setBaudRate(qint32 baudRate);
@@ -79,10 +94,22 @@ signals:
     void bytesWritten(qint64 count);
     void stateChanged(bool open, const QString &message);
     void receiveQueueReady();
+    // 异步队列中的一包已全部写出（在对象所在线程发出，通常是 UI 线程）。
+    // bytes 为整包写入字节数；echoed 为入队时请求回显的完整数据（未请求回显时为空）；
+    // forceHex 为入队时记录的十六进制回显标记，异步完成时界面模式可能已经变化。
+    void txCompleted(qint64 bytes, const QByteArray &echoed, bool forceHex);
 
 private:
     void queueReceived(const QByteArray &data, qint64 timestampMs);
     void dispatchReceived();
+    void scheduleTxPump();
+    void pumpTx();
+    void handleTxBytesWritten(qint64 count);
+    void completeActiveTx();
+    void failActiveTx();
+    void resetActiveTxInPortThread(bool purgeOutput);
+    void beginExclusiveTx();
+    void endExclusiveTx();
     static QSerialPort::DataBits toDataBits(int value);
     static QSerialPort::Parity toParity(const QString &value);
     static QSerialPort::StopBits toStopBits(const QString &value);
@@ -104,4 +131,19 @@ private:
     std::atomic<double> m_secondsPerByte{0.0};
     mutable std::mutex m_settingsMutex;
     Settings m_settings;
+
+    // 异步发送队列。m_txMutex 保护队列、待发送计数以及独占流程的进入状态。
+    SerialWriteQueue *m_txQueue = nullptr;
+    mutable std::mutex m_txMutex;
+    std::condition_variable m_txExclusiveCondition;
+    int m_txExclusiveDepth = 0;
+    bool m_txExclusiveTransition = false;
+    std::atomic_bool m_txPumpScheduled{false};
+    std::atomic_bool m_txShuttingDown{false};
+    // 以下仅在 IO 线程访问
+    quint64 m_txActiveId = 0;
+    QByteArray m_txActiveData;
+    qsizetype m_txAccepted = 0;
+    qsizetype m_txWritten = 0;
+    bool m_txInPortWrite = false;
 };
