@@ -2,9 +2,11 @@
 
 #include "appconfig.h"
 #include "serialcontroller.h"
+#include "sendinputedit.h"
 
 #include <QByteArray>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QPair>
 #include <QRegularExpression>
@@ -36,6 +38,7 @@ class TerminalView;
 class WindowTitleBar;
 class XmodemDialog;
 class XmodemSession;
+class ReceiveTextExporter;
 
 class MainWindow final : public QMainWindow
 {
@@ -139,6 +142,12 @@ private:
     // 重建完成后分片补放积压数据，避免一次性补几万行造成卡顿
     void processPendingReplay();
     void saveReceiveText();
+    void clearSendHistory();
+    void resetSendHistoryNavigation();
+    bool cycleSendHistory(bool up);
+    QJsonObject currentSendHistoryEntry() const;
+    void applySendHistoryEntry(const QJsonObject &entry);
+    void clearEditorFocus(const QPoint *globalClickPos);
     void toggleAutoSave(bool enabled);
     void startAutoSave();
     void stopAutoSave();
@@ -308,6 +317,10 @@ private:
     DocumentSearch *m_search = nullptr;
     QVector<QPair<int, int>> m_searchMatches;
     QJsonArray m_sendHistory;
+    SendHistoryNavigator m_sendHistoryNavigator;
+    bool m_applyingSendHistory = false;
+    ReceiveTextExporter *m_receiveTextExporter = nullptr;
+    bool m_saveDialogOpen = false;
     AsyncLogWriter *m_autoLogWriter = nullptr;
     QString m_autoLogPath;
     QString m_lastAutoLogPath;
@@ -343,6 +356,7 @@ private:
     QPushButton *m_commandCheck = nullptr;
     QPushButton *m_autoSendCheck = nullptr;
     QPushButton *m_autoSaveButton = nullptr;
+    QPushButton *m_saveButton = nullptr;
     QPushButton *m_autoScrollButton = nullptr;
     QPushButton *m_searchButton = nullptr;
     QPushButton *m_terminalButton = nullptr;
@@ -370,6 +384,8 @@ private:
     bool m_searchHistoryDirty = false;
 
     QString m_searchHistoryDraft;
+    QString m_searchHistoryNavDraft;
+    bool m_searchHistoryNavigating = false;
 
     bool m_searchNavActivated = false;
     QLabel *m_searchCountLabel = nullptr;

@@ -7,6 +7,7 @@
 #include "extcommandpanel.h"
 #include "keywordconfigdialog.h"
 #include "rxtextformat.h"
+#include "receivetextexport.h"
 #include "sendinputedit.h"
 #include "terminalview.h"
 #include "themeddialog.h"
@@ -19,6 +20,7 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QCursor>
 #include <QGuiApplication>
@@ -68,6 +70,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStringList>
+#include <QStringListModel>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -543,7 +546,19 @@ void MainWindow::saveKeywordGroups(const QJsonArray &groups) const
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_serial(this)
 {
+    m_sendHistoryNavigator.setHistory(&m_sendHistory);
     buildUi();
+    m_receiveTextExporter = new ReceiveTextExporter(this);
+    m_receiveTextExporter->setBusyHandler([this](bool busy) {
+        if (m_saveButton != nullptr) {
+            m_saveButton->setEnabled(!busy && !m_saveDialogOpen);
+        }
+    });
+    m_receiveTextExporter->setFinishedHandler([this](const QString &error) {
+        if (!error.isEmpty() && !m_shuttingDown) {
+            QMessageBox::warning(this, QStringLiteral("保存失败"), error);
+        }
+    });
     restoreSettings();
     m_receiveView->setDisplayLimit(
         qMax(1, m_config.value("buffer_size_mb", DefaultBufferSizeMb).toInt()) * 1024 * 1024);
@@ -685,6 +700,9 @@ void MainWindow::buildUi()
     rootLayout->setSpacing(0);
     m_titleBar = new WindowTitleBar(this, QStringLiteral("串口调试工具"));
     rootLayout->addWidget(m_titleBar);
+    // 对齐 python EditorFocusFilter：监听会冒泡到窗口的空白点击与可拖动的标题栏。
+    installEventFilter(this);
+    m_titleBar->installEventFilter(this);
     connect(m_titleBar, &WindowTitleBar::pinTopChanged, this, [this](bool pinned) {
         setAlwaysOnTop(pinned);
     });
@@ -711,6 +729,21 @@ void MainWindow::buildUi()
         if (!icon.isNull()) {
             button->setIcon(icon);
             // 对齐 python EmojiButton(size=38)：icon_side = max(12, 按钮宽 - 8)
+            button->setIconSize(QSize(30, 30));
+        } else {
+            button->setText(text);
+        }
+        return button;
+    };
+    const auto createDoubleClickToolButton = [](QWidget *parent, const QString &iconPath,
+                                                const QString &text, const QString &toolTip) {
+        auto *button = new DoubleClickButton(parent);
+        button->setObjectName("toolButton");
+        button->setToolTip(toolTip);
+        button->setFixedSize(38, 38);
+        const QIcon icon(iconPath);
+        if (!icon.isNull()) {
+            button->setIcon(icon);
             button->setIconSize(QSize(30, 30));
         } else {
             button->setText(text);
@@ -930,13 +963,16 @@ void MainWindow::buildUi()
     receiveToolLayout->setContentsMargins(0, 2, 0, 2);
     receiveToolLayout->setSpacing(6);
     auto *clearButton = createToolButton(receiveTools, ":/icons/clear.png", "C", QStringLiteral("清空接收区"));
-    auto *saveButton = createToolButton(receiveTools, ":/icons/save.png", "S", QStringLiteral("保存接收数据"));
+    m_saveButton = createToolButton(receiveTools, ":/icons/save.png", "S",
+                                    QStringLiteral("保存接收数据到文件 (Ctrl+S)，右键设置自动保存日志"));
+    m_saveButton->setContextMenuPolicy(Qt::CustomContextMenu);
     m_autoSaveButton = createToolButton(receiveTools, ":/icons/auto-save.png", "L", QStringLiteral("自动保存日志"), true);
     m_autoSaveButton->setObjectName("autoSaveButton");
     m_xmodemButton = createToolButton(receiveTools, ":/icons/xmodem.png", "X", QStringLiteral("XMODEM 烧录"));
     m_xmodemButton->setObjectName("xmodemButton");
     m_terminalButton = createToolButton(receiveTools, ":/icons/terminal.png", "T", QStringLiteral("终端模式"), true);
     m_timestampCheck = createToolButton(receiveTools, ":/icons/timestamp.png", "T", QStringLiteral("显示时间戳"), true);
+    m_timestampCheck->setContextMenuPolicy(Qt::CustomContextMenu);
     m_receiveHexCheck = createToolButton(receiveTools, ":/icons/hex-mode.png", "H", QStringLiteral("HEX 显示"), true);
     m_autoScrollButton = createToolButton(receiveTools, ":/icons/auto-scroll.png", "A", QStringLiteral("自动滚动"), true);
     m_autoScrollButton->setChecked(true);
@@ -944,7 +980,7 @@ void MainWindow::buildUi()
     m_searchButton = createToolButton(receiveTools, ":/icons/search.png", "F", QStringLiteral("搜索接收内容"), true);
     m_searchButton->setObjectName("searchButton");
     // 与原版 receive_panel 控制列顺序一致
-    for (QPushButton *button : {clearButton, saveButton, m_autoSaveButton, m_xmodemButton,
+    for (QPushButton *button : {clearButton, m_saveButton, m_autoSaveButton, m_xmodemButton,
                                m_terminalButton, m_timestampCheck, m_receiveHexCheck,
                                m_autoScrollButton, m_commandCheck, m_searchButton}) {
         receiveToolLayout->addWidget(button, 0, Qt::AlignRight);
@@ -990,15 +1026,17 @@ void MainWindow::buildUi()
     auto *searchNextButton = createToolButton(m_searchBar, ":/icons/search-next.png", QString(),
                                               QStringLiteral("下一条匹配"));
     // python 该按钮用 EMOJI_BUTTON_TEXTS["clear"] = 🗑（清空接收区那个 🧹 是 clear_rx）
-    auto *clearHistoryButton = createToolButton(m_searchBar, ":/icons/delete.png", QString(),
-                                                QStringLiteral("清除检索历史"));
+    auto *clearHistoryButton = createDoubleClickToolButton(
+        m_searchBar, ":/icons/delete.png", QString(), QStringLiteral("双击清空检索历史"));
+    clearHistoryButton->setDoubleClickHandler([this]() { clearSearchHistory(); });
     m_searchCaseButton = createToolButton(m_searchBar, ":/icons/search-case.png", "Aa",
                                           QStringLiteral("区分大小写"), true);
     m_searchWordButton = createToolButton(m_searchBar, ":/icons/search-word.png", "W",
                                           QStringLiteral("全字匹配"), true);
     m_searchRegexButton = createToolButton(m_searchBar, ":/icons/search-regex.png", ".*",
                                            QStringLiteral("正则表达式"), true);
-    for (QPushButton *button : {searchPreviousButton, searchNextButton, clearHistoryButton,
+    for (QPushButton *button : {searchPreviousButton, searchNextButton,
+                                static_cast<QPushButton *>(clearHistoryButton),
                                 m_searchCaseButton, m_searchWordButton, m_searchRegexButton}) {
         // python 这些按钮是 EmojiButton（样式与扩展指令面板一致），而不是接收区工具列的
         // #toolButton（那套 QSS 用 min/max-width 把尺寸钉成 38，无法按 search_h 缩小）
@@ -1029,6 +1067,7 @@ void MainWindow::buildUi()
     m_sendInput = new SendInputEdit(sendPanel);
     // 回车直接发送，避免用户按回车把换行写进 payload（bootrom 的 x 命令会因此失效）
     m_sendInput->setSendHandler([this]() { sendCurrent(); });
+    m_sendInput->setHistoryHandler([this](bool up) { return cycleSendHistory(up); });
     m_sendInput->setObjectName("sendInput");
     // python 发送框没有 placeholder（否则会与行尾幽灵提示 \r\n 重叠）
     m_sendInput->setFixedHeight(122);
@@ -1113,13 +1152,15 @@ void MainWindow::buildUi()
     m_historyButton->setFixedSize(34, 34);
     m_historyButton->raise();
     // 对齐 python EmojiButton(EMOJI_BUTTON_TEXTS["clear"]=🗑, size=34)：改用 PNG 图标
-    m_clearHistoryButton = new QPushButton(m_sendInput);
+    auto *clearSendHistoryButton = new DoubleClickButton(m_sendInput);
+    m_clearHistoryButton = clearSendHistoryButton;
     m_clearHistoryButton->setObjectName("historyOverlayButton");
     m_clearHistoryButton->setIcon(QIcon(QStringLiteral(":/icons/delete.png")));
     m_clearHistoryButton->setIconSize(QSize(26, 26));
-    m_clearHistoryButton->setToolTip(QStringLiteral("清除发送历史"));
+    m_clearHistoryButton->setToolTip(QStringLiteral("双击清空发送历史"));
     m_clearHistoryButton->setFixedSize(34, 34);
     m_clearHistoryButton->raise();
+    clearSendHistoryButton->setDoubleClickHandler([this]() { clearSendHistory(); });
 
     m_commandPanel = new ExtCommandPanel(&m_config, content);
     m_commandPanel->setObjectName("commandPanel");
@@ -1295,7 +1336,18 @@ void MainWindow::buildUi()
         m_txBytes = 0;
         updateCounterLabel();
     });
-    connect(saveButton, &QPushButton::clicked, this, &MainWindow::saveReceiveText);
+    connect(m_saveButton, &QPushButton::clicked, this, &MainWindow::saveReceiveText);
+    connect(m_saveButton, &QPushButton::customContextMenuRequested, this,
+            [this](const QPoint &) { onAutoSaveSettings(); });
+    // 普通接收区快捷键：仅在接收区拥有焦点时触发（终端模式共用同一个接收视图）。
+    auto *saveShortcut = new QShortcut(QKeySequence::Save, m_receiveView);
+    saveShortcut->setContext(Qt::WidgetShortcut);
+    saveShortcut->setAutoRepeat(false);
+    connect(saveShortcut, &QShortcut::activated, this, [this]() {
+        if (m_saveButton != nullptr) {
+            m_saveButton->click();
+        }
+    });
     connect(m_autoSaveButton, &QPushButton::toggled, this, &MainWindow::toggleAutoSave);
     connect(m_autoScrollButton, &QPushButton::toggled, this,
             [this](bool enabled) {
@@ -1327,8 +1379,12 @@ void MainWindow::buildUi()
     connect(m_searchInput, &QLineEdit::textChanged, this, &MainWindow::scheduleSearchHistorySave);
     connect(m_searchInput, &QLineEdit::returnPressed, this, &MainWindow::commitSearchHistory);
     connect(m_searchInput, &QLineEdit::editingFinished, this, &MainWindow::commitSearchHistory);
-    connect(m_searchCombo, &QComboBox::activated, this, [this](int) {
-        m_searchInput->setText(m_searchCombo->currentText());
+    connect(m_searchCombo, &QComboBox::activated, this, [this](int index) {
+        const QString text = index >= 0 ? m_searchCombo->itemText(index)
+                                        : m_searchCombo->currentText();
+        m_searchHistoryNavigating = true;
+        replaceLineEditTextPreservingUndo(m_searchInput, text);
+        m_searchHistoryNavigating = false;
         commitSearchHistory();
     });
     // ↑↓ 在检索框内切换检索历史（下拉未展开时）
@@ -1338,7 +1394,6 @@ void MainWindow::buildUi()
     connect(m_searchRegexButton, &QPushButton::toggled, this, [this](bool) { updateSearch(); });
     connect(searchPreviousButton, &QPushButton::clicked, this, [this]() { jumpSearchMatch(-1); });
     connect(searchNextButton, &QPushButton::clicked, this, [this]() { jumpSearchMatch(1); });
-    connect(clearHistoryButton, &QPushButton::clicked, this, &MainWindow::clearSearchHistory);
     connect(m_searchColorButton, &QPushButton::clicked, this, &MainWindow::pickSearchColor);
     connect(m_receiveView, &QPlainTextEdit::cursorPositionChanged, this,
             &MainWindow::updateCursorLineHighlight);
@@ -1354,6 +1409,32 @@ void MainWindow::buildUi()
             &MainWindow::updateReceiveSelectionByteCount);
     m_receiveView->installEventFilter(this);
     connect(m_terminalButton, &QPushButton::toggled, this, [this](bool enabled) {
+        // 模式切换边界：点击前已进入本窗口行缓冲/终端缓冲/重建补放队列的数据，
+        // 先按旧模式处理（并写入自动保存），不能留给新模式解码。
+        m_partialReceiveTimer->stop();
+        m_terminalFlushTimer->stop();
+        if (m_rebuildingDisplay) {
+            m_rebuildEntries.clear();
+            m_rebuildIndex = 0;
+            m_rebuildingDisplay = false;
+            m_rebuildPendingRestart = false;
+            m_receiveView->setUpdatesEnabled(true);
+            m_receiveView->viewport()->update();
+        }
+        while (!m_pendingReceiveBatches.isEmpty()) {
+            const PendingReceive batch = m_pendingReceiveBatches.takeFirst();
+            m_pendingReceiveBytes -= qMin<quint64>(
+                m_pendingReceiveBytes, quint64(batch.data.size()));
+            processReceivedBatch(batch.data, batch.stamps);
+        }
+        m_pendingReceiveBytes = 0;
+        if (m_terminalMode) {
+            flushTerminalBuffer();
+        } else {
+            flushPartialReceive();
+        }
+        m_partialReceiveTimer->stop();
+        m_terminalFlushTimer->stop();
         m_terminalMode = enabled;
         m_receiveBuffer.clear();
         m_receiveBufferStamps.clear();
@@ -1405,13 +1486,6 @@ void MainWindow::buildUi()
             [this]() { flashPortButton(); });
     connect(m_sendButton, &QPushButton::clicked, this, &MainWindow::sendCurrent);
     connect(m_historyButton, &QPushButton::clicked, this, &MainWindow::showSendHistory);
-    connect(m_clearHistoryButton, &QPushButton::clicked, this, [this]() {
-        // 对齐 python 版 _on_clear_history：清空历史并清空输入框
-        m_sendHistory = {};
-        saveSendHistory();
-        m_sendInput->clear();
-        updateSendByteCount();
-    });
     connect(m_sendInput, &QPlainTextEdit::selectionChanged, this, [this]() {
         if (m_selBytesLabel != nullptr) {
             updateSendByteCount();
@@ -1420,6 +1494,9 @@ void MainWindow::buildUi()
     connect(m_sendInput, &QPlainTextEdit::textChanged, this, &MainWindow::onSendTextChanged);
     connect(m_sendHexCheck, &QPushButton::toggled, this, &MainWindow::onSendHexToggled);
     connect(m_crlfCheck, &QPushButton::toggled, this, [this](bool) {
+        if (!m_applyingSendHistory) {
+            resetSendHistoryNavigation();
+        }
         updateSendByteCount();
         updateSendCrlfGhost();
     });
@@ -1468,6 +1545,9 @@ void MainWindow::buildUi()
                     rebuildReceiveView();
                 }
             });
+    // 右键时钟按钮只打开时间戳配置，不切换启用状态。
+    connect(m_timestampCheck, &QPushButton::customContextMenuRequested, this,
+            [this](const QPoint &) { onTsColorSettings(); });
     connect(m_receiveHexCheck, &QPushButton::toggled, this,
             [this](bool enabled) {
                 Q_UNUSED(enabled)
@@ -3577,20 +3657,34 @@ void MainWindow::processPendingReplay()
 
 void MainWindow::saveReceiveText()
 {
+    if (m_receiveTextExporter == nullptr || m_receiveTextExporter->isBusy() || m_saveDialogOpen) {
+        return;
+    }
+    // 文件对话框打开前确定内容：后续接收、清屏、搜索与模式切换都不影响这份快照。
+    const QString snapshot = ReceiveTextExport::plainTextFromRaw(
+        m_receiveView->document()->toRawText());
+    const QString portName = m_portCombo->currentData().toString().isEmpty()
+        ? m_portCombo->currentText().trimmed() : m_portCombo->currentData().toString();
+    const QString suggested = ReceiveTextExport::suggestedFileName(portName, m_noteEdit->text());
+    m_saveDialogOpen = true;
+    if (m_saveButton != nullptr) {
+        m_saveButton->setEnabled(false);
+    }
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("保存接收数据"), QStringLiteral("uart-log.txt"),
-        QStringLiteral("Text Files (*.txt);;All Files (*)"));
+        this, QStringLiteral("保存接收数据"), suggested,
+        QStringLiteral("Text Files (*.txt);;Log Files (*.log);;All Files (*)"));
+    m_saveDialogOpen = false;
     if (path.isEmpty()) {
+        if (m_saveButton != nullptr) {
+            m_saveButton->setEnabled(!m_receiveTextExporter->isBusy());
+        }
         return;
     }
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, QStringLiteral("保存失败"), file.errorString());
-        return;
+    if (!m_receiveTextExporter->start(snapshot, path)) {
+        if (m_saveButton != nullptr) {
+            m_saveButton->setEnabled(!m_receiveTextExporter->isBusy());
+        }
     }
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
-    stream << m_receiveView->toPlainText();
 }
 
 void MainWindow::toggleAutoSave(bool enabled)
@@ -4045,17 +4139,44 @@ void MainWindow::loadSearchHistory()
 
 void MainWindow::refreshSearchComboItems()
 {
-    // 对齐 python _refresh_search_combo_items(keep_popup)：下拉若正展开，重建条目后要重新弹出，
-    // 否则边输入边刷新会把用户刚打开的历史列表关掉/清空
+    // 对齐 python sync_search_history：只刷新下拉模型候选，不重设编辑框文本、选区与撤销栈。
+    if (m_searchCombo == nullptr || m_searchInput == nullptr) {
+        return;
+    }
     const bool popupVisible = m_searchCombo->view() != nullptr && m_searchCombo->view()->isVisible();
-    const QSignalBlocker blocker(m_searchCombo);
-    const QString current = m_searchInput->text();
-    m_searchCombo->clear();
-    m_searchCombo->addItems(m_searchHistory);
-    m_searchCombo->setCurrentIndex(-1);
-    m_searchCombo->setEditText(current);
+    const QString currentText = m_searchInput->text();
+    const int cursor = m_searchInput->cursorPosition();
+    const int selectionStart = m_searchInput->selectionStart();
+    const int selectionLength = m_searchInput->selectedText().size();
+    // 整个模型刷新期间都不把程序性文本变化当成新草稿。
+    const bool wasNavigating = m_searchHistoryNavigating;
+    m_searchHistoryNavigating = true;
+    auto *model = qobject_cast<QStringListModel *>(m_searchCombo->model());
+    if (model == nullptr) {
+        model = new QStringListModel(m_searchCombo);
+        m_searchCombo->setModel(model);
+    }
+    const QSignalBlocker modelBlocker(model);
+    model->setStringList(m_searchHistory);
+    if (m_searchCombo->view() != nullptr) {
+        m_searchCombo->view()->reset();
+    }
     if (popupVisible) {
-        m_searchCombo->showPopup();
+        if (!m_searchHistory.isEmpty()) {
+            m_searchCombo->showPopup();
+        } else {
+            m_searchCombo->hidePopup();
+        }
+    }
+    // setModel / modelReset 不应改写正在编辑的文本；若 Qt 自动选中了首项，用保留撤销栈的方式还原。
+    if (m_searchInput->text() != currentText) {
+        replaceLineEditTextPreservingUndo(m_searchInput, currentText);
+    }
+    m_searchHistoryNavigating = wasNavigating;
+    if (selectionStart >= 0) {
+        m_searchInput->setSelection(selectionStart, selectionLength);
+    } else {
+        m_searchInput->setCursorPosition(cursor);
     }
 }
 
@@ -4093,6 +4214,13 @@ void MainWindow::scheduleSearchHistorySave()
 {
     // 对齐 python _on_search_text_changed：输入即记为草稿，500ms 无输入后写入历史，
     // 这样「只是输入过」的关键词也会出现在历史下拉里（不必按回车）
+    // 历史导航写入的文本不是新的草稿，不能覆盖导航前保存的草稿。
+    if (m_searchHistoryNavigating) {
+        return;
+    }
+    // 对齐 python _on_search_text_changed：手动编辑会离开历史导航，当前文本成为新草稿。
+    m_searchHistoryIndex = -1;
+    m_searchHistoryNavDraft = m_searchInput->text().trimmed();
     m_searchHistoryDraft = m_searchInput->text().trimmed();
     m_searchHistoryDirty = true;
     m_searchHistorySaveTimer->start();
@@ -4122,6 +4250,7 @@ void MainWindow::commitSearchHistory()
     upsertSearchHistory(text);
     m_searchHistoryIndex = -1;
     m_searchHistoryDraft = text;
+    m_searchHistoryNavDraft = text;
     refreshSearchComboItems();
     // 对齐 python _commit_search_history：提交后停掉防抖，避免重复写盘
     m_searchHistoryDirty = false;
@@ -4134,6 +4263,7 @@ void MainWindow::clearSearchHistory()
     m_searchHistory.clear();
     m_searchHistoryIndex = -1;
     m_searchHistoryDraft.clear();
+    m_searchHistoryNavDraft.clear();
     m_searchHistoryDirty = false;
     m_searchHistorySaveTimer->stop();
     m_searchMatches.clear();
@@ -4146,21 +4276,24 @@ void MainWindow::clearSearchHistory()
 
 void MainWindow::navigateSearchHistory(int direction)
 {
-    if (m_searchHistory.isEmpty()) {
-        return;
+    // 对齐 python SearchHistoryNavigation：↑ 取更旧记录，↓ 返回较新记录或草稿。
+    // 草稿与自动保存草稿分开保存；导航写入时置 m_searchHistoryNavigating，避免被 textChanged 覆盖。
+    if (m_searchHistoryIndex == -1) {
+        m_searchHistoryNavDraft = m_searchInput->text();
     }
-    // direction: +1=向旧(↑), -1=向新(↓)
-    int newIndex = m_searchHistoryIndex == -1
-        ? (direction == 1 ? 0 : -1)
-        : m_searchHistoryIndex + direction;
-    newIndex = qBound(-1, newIndex, m_searchHistory.size() - 1);
+    const bool firstEqualsDraft = !m_searchHistory.isEmpty()
+        && m_searchHistory.first() == m_searchHistoryNavDraft;
+    const int newIndex = HistoryNavigation::nextIndex(
+        m_searchHistory.size(), m_searchHistoryIndex, direction, firstEqualsDraft);
     if (newIndex == m_searchHistoryIndex) {
         return;
     }
     m_searchHistoryIndex = newIndex;
-    m_searchInput->setText(newIndex == -1 ? m_searchHistoryDraft
-                                          : m_searchHistory.at(newIndex));
-    m_searchInput->setCursorPosition(m_searchInput->text().size());
+    const QString text = newIndex == -1 ? m_searchHistoryNavDraft
+                                        : m_searchHistory.at(newIndex);
+    m_searchHistoryNavigating = true;
+    replaceLineEditTextPreservingUndo(m_searchInput, text);
+    m_searchHistoryNavigating = false;
     updateSearch();
 }
 
@@ -4195,6 +4328,10 @@ void MainWindow::setSendInputText(const QString &text, int cursorPos)
 
 void MainWindow::onSendHexToggled(bool enabled)
 {
+    if (m_applyingSendHistory) {
+        return;
+    }
+    resetSendHistoryNavigation();
     // 对齐 python _on_hex_mode_toggled：勾选时把文本转成 HEX，取消时把 HEX 还原成文本
     const QString text = m_sendInput->toPlainText();
     const QString encoding = m_config.value("tx_encoding", "UTF-8").toString();
@@ -4212,6 +4349,10 @@ void MainWindow::onSendHexToggled(bool enabled)
 
 void MainWindow::onSendTextChanged()
 {
+    // 对齐 python _on_send_text_changed：用户编辑即离开历史导航（程序性替换期间不重置）。
+    if (!m_syncingSendText) {
+        resetSendHistoryNavigation();
+    }
     // 对齐 python _on_send_text_changed：HEX 模式下实时把输入归一为 "AA BB" 形式
     if (!m_syncingSendText && m_sendInput != nullptr && m_sendHexCheck->isChecked()) {
         const QString raw = m_sendInput->toPlainText();
@@ -4312,6 +4453,69 @@ void MainWindow::recordSendHistory()
     }
     m_sendHistory = updated;
     saveSendHistory();
+    resetSendHistoryNavigation();
+}
+
+void MainWindow::clearSendHistory()
+{
+    // 对齐 python SendPanel._on_clear_history：清空历史、输入框与导航草稿；
+    // 之后按 ↓ 不会把清空前的旧草稿再写回输入框。
+    m_sendHistory = {};
+    saveSendHistory();
+    m_sendInput->clear();
+    resetSendHistoryNavigation();
+    updateSendByteCount();
+}
+
+void MainWindow::resetSendHistoryNavigation()
+{
+    m_sendHistoryNavigator.reset();
+}
+
+QJsonObject MainWindow::currentSendHistoryEntry() const
+{
+    QJsonObject entry;
+    if (m_sendInput == nullptr) {
+        return entry;
+    }
+    entry.insert(QStringLiteral("text"), m_sendInput->toPlainText());
+    entry.insert(QStringLiteral("hex"), m_sendHexCheck != nullptr && m_sendHexCheck->isChecked());
+    entry.insert(QStringLiteral("crlf"), m_crlfCheck != nullptr && m_crlfCheck->isChecked());
+    return entry;
+}
+
+bool MainWindow::cycleSendHistory(bool up)
+{
+    if (!m_sendHistoryNavigator.active()) {
+        return false;
+    }
+    QJsonObject entry;
+    if (m_sendHistoryNavigator.navigate(up ? 1 : -1, currentSendHistoryEntry(), &entry)) {
+        applySendHistoryEntry(entry);
+    }
+    // 有历史或处于导航中时消费按键，避免多行首/末行或单行把光标移出后再触发默认行为。
+    return true;
+}
+
+void MainWindow::applySendHistoryEntry(const QJsonObject &entry)
+{
+    if (m_sendInput == nullptr) {
+        return;
+    }
+    // 抑制 HEX 转换、CRLF 触发的导航重置与 HEX 输入归一；用可撤销的选区替换保留撤销栈。
+    m_applyingSendHistory = true;
+    m_syncingSendText = true;
+    replacePlainTextPreservingUndo(m_sendInput, entry.value(QStringLiteral("text")).toString());
+    m_syncingSendText = false;
+    if (m_sendHexCheck != nullptr) {
+        m_sendHexCheck->setChecked(entry.value(QStringLiteral("hex")).toBool(false));
+    }
+    if (m_crlfCheck != nullptr) {
+        m_crlfCheck->setChecked(entry.value(QStringLiteral("crlf")).toBool(false));
+    }
+    m_applyingSendHistory = false;
+    updateSendByteCount();
+    updateSendCrlfGhost();
 }
 
 void MainWindow::showSendHistory()
@@ -4464,13 +4668,9 @@ void MainWindow::showSendHistory()
         rowLayout->addWidget(deleteButton);
 
         connect(row, &QPushButton::clicked, this, [this, entry, menu]() {
-            m_sendInput->setPlainText(entry.value("text").toString());
-            m_sendHexCheck->setChecked(entry.value("hex").toBool(false));
-            m_crlfCheck->setChecked(entry.value("crlf").toBool(false));
-            QTextCursor cursor = m_sendInput->textCursor();
-            cursor.movePosition(QTextCursor::End);
-            m_sendInput->setTextCursor(cursor);
-            updateSendByteCount();
+            // 对齐 python _on_menu_history_selected：先重置导航，再应用条目（保留撤销栈）。
+            resetSendHistoryNavigation();
+            applySendHistoryEntry(entry);
             menu->close();
         });
         connect(deleteButton, &QPushButton::clicked, this,
@@ -4522,6 +4722,7 @@ bool MainWindow::removeSendHistoryEntry(const QJsonObject &entry)
     for (int index = 0; index < m_sendHistory.size(); ++index) {
         if (m_sendHistory.at(index).toObject() == entry) {
             m_sendHistory.removeAt(index);
+            resetSendHistoryNavigation();
             saveSendHistory();
             return true;
         }
@@ -4699,6 +4900,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->ignore();
         return;
     }
+    // 关闭窗口时等待正在进行的接收快照写入完成，避免快照写到一半被析构。
+    if (m_receiveTextExporter != nullptr && m_receiveTextExporter->isBusy()) {
+        m_receiveTextExporter->waitForFinished();
+    }
     stopAutoSave();
     stopAutoReconnect();
     // 恢复默认设置时先结束串口与日志写入，再删除目录并重启（对齐 python _on_reset_defaults）
@@ -4770,6 +4975,9 @@ MainWindow::~MainWindow()
     // 窗口销毁期间停止检索调度：搜索框清空/控件隐藏会同步触发 updateSearch，
     // 而那时接收区可能已在拆解，重入刷新会访问已销毁的控件。
     m_shuttingDown = true;
+    if (m_receiveTextExporter != nullptr) {
+        m_receiveTextExporter->waitForFinished();
+    }
     if (m_searchRefreshTimer != nullptr) {
         m_searchRefreshTimer->stop();
     }
@@ -4781,8 +4989,47 @@ MainWindow::~MainWindow()
     }
 }
 
+void MainWindow::clearEditorFocus(const QPoint *globalClickPos)
+{
+    QWidget *editor = focusWidget();
+    if (editor == nullptr) {
+        return;
+    }
+    const bool textEditor = qobject_cast<QLineEdit *>(editor) != nullptr
+        || qobject_cast<QPlainTextEdit *>(editor) != nullptr
+        || qobject_cast<QTextEdit *>(editor) != nullptr
+        || qobject_cast<QAbstractSpinBox *>(editor) != nullptr
+        || (qobject_cast<QComboBox *>(editor) != nullptr
+            && static_cast<QComboBox *>(editor)->isEditable());
+    if (!textEditor) {
+        return;
+    }
+    // 点在输入控件自身范围内（如边框）不能清焦点，即使事件冒泡到了窗口。
+    if (globalClickPos != nullptr && editor->rect().contains(editor->mapFromGlobal(*globalClickPos))) {
+        return;
+    }
+    editor->clearFocus();
+    // 接收区的当前行高亮取决于 hasFocus()；失焦后立即重算，检索匹配保持不动。
+    applyAllReceiveHighlights();
+}
+
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if ((watched == this || watched == m_titleBar) && event->type() == QEvent::MouseButtonPress) {
+        const auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (mouseEvent->button() == Qt::LeftButton) {
+            const QPoint clickPosition = mouseEvent->globalPosition().toPoint();
+            clearEditorFocus(&clickPosition);
+        }
+    }
+    if (watched == this && event->type() == QEvent::WindowDeactivate
+        && QApplication::activePopupWidget() == nullptr) {
+        clearEditorFocus(nullptr);
+    }
+    if (watched == m_receiveView
+        && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
+        QTimer::singleShot(0, this, &MainWindow::applyAllReceiveHighlights);
+    }
     if (watched == m_searchInput && event->type() == QEvent::KeyPress) {        const auto *keyEvent = static_cast<QKeyEvent *>(event);
         // 下拉未展开时 ↑↓ 切换检索历史（对齐 python 版 eventFilter）
         if (!m_searchCombo->view()->isVisible()) {

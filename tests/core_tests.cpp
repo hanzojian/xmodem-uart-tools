@@ -1,5 +1,7 @@
 #include "encodingutils.h"
 #include "asynclogwriter.h"
+#include "receivetextexport.h"
+#include "sendinputedit.h"
 #include "serialreceivequeue.h"
 #include "serialcontroller.h"
 #include "terminalview.h"
@@ -8,8 +10,12 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QScrollBar>
 #include <QStringList>
 #include <QTimer>
@@ -390,6 +396,315 @@ int main(int argc, char *argv[])
         SerialController serial;
         if (!check(!serial.setBaudRate(4000000),
                    "baud-rate change should fail while the serial port is closed")) {
+            return 1;
+        }
+    }
+
+    // ---- Easycom V1.1 接收导出 / 发送历史 / 撤销栈 / 双击保护回归 ----
+    {
+        QString raw = QStringLiteral("a");
+        raw.append(QChar(0x2029));
+        raw.append(QLatin1Char('b'));
+        raw.append(QChar(0x2028));
+        raw.append(QLatin1Char('c'));
+        raw.append(QChar(0x00A0));
+        raw.append(QLatin1Char('d'));
+        raw.append(QChar(0xFDD0));
+        raw.append(QLatin1Char('e'));
+        raw.append(QChar(0xFDD1));
+        if (!check(ReceiveTextExport::plainTextFromRaw(raw) == QStringLiteral("a\nb\nc d\ne\n"),
+                   "raw Qt text was not restored like toPlainText/export")) {
+            return 1;
+        }
+        const QDateTime fixed(QDate(2026, 12, 30), QTime(15, 4, 5));
+        if (!check(ReceiveTextExport::suggestedFileName(
+                           QStringLiteral("COM3"), QStringLiteral("dev/note"), fixed)
+                       == QStringLiteral("COM3_dev_note_20261230150405.txt"),
+                   "export default filename did not follow port_note_timestamp")) {
+            return 1;
+        }
+        if (!check(ReceiveTextExport::suggestedFileName(QString(), QString(), fixed)
+                       == QStringLiteral("COM_20261230150405.txt"),
+                   "export default filename did not fall back to COM")) {
+            return 1;
+        }
+    }
+    {
+        QTemporaryDir directory;
+        if (!check(directory.isValid(), "cannot create export test directory")) {
+            return 1;
+        }
+        const QString target = directory.filePath(QStringLiteral("snapshot.txt"));
+        ReceiveTextExporter exporter;
+        QVector<int> busyEvents;
+        bool finishedCalled = false;
+        QString finishedError = QStringLiteral("sentinel");
+        exporter.setBusyHandler([&busyEvents](bool busy) { busyEvents.append(busy ? 1 : 0); });
+        exporter.setFinishedHandler([&](const QString &error) {
+            finishedCalled = true;
+            finishedError = error;
+        });
+        QString snapshot = QStringLiteral("第一行\n第二行");
+        if (!check(exporter.start(snapshot, target), "export did not start")) {
+            return 1;
+        }
+        if (!check(exporter.isBusy(), "export did not report busy while writing")) {
+            return 1;
+        }
+        snapshot = QStringLiteral("mutated after snapshot");
+        exporter.waitForFinished();
+        if (!check(!exporter.isBusy(), "export stayed busy after waitForFinished")) {
+            return 1;
+        }
+        if (!check(finishedCalled && finishedError.isEmpty(),
+                   "successful export reported an error")) {
+            return 1;
+        }
+        if (!check(busyEvents.size() == 2 && busyEvents.at(0) == 1 && busyEvents.at(1) == 0,
+                   "export busy handler did not toggle around background write")) {
+            return 1;
+        }
+        QFile saved(target);
+        const QByteArray expected =
+            ReceiveTextExport::toExportBytes(QStringLiteral("第一行\n第二行"));
+        if (!check(saved.open(QIODevice::ReadOnly) && saved.readAll() == expected,
+                   "export did not write the pre-dialog snapshot with platform newlines")) {
+            return 1;
+        }
+        finishedCalled = false;
+        finishedError.clear();
+        if (!check(exporter.start(QStringLiteral("data"),
+                                  directory.filePath(QStringLiteral("missing/sub/file.txt"))),
+                   "failing export did not start")) {
+            return 1;
+        }
+        exporter.waitForFinished();
+        if (!check(finishedCalled && !finishedError.isEmpty() && !exporter.isBusy(),
+                   "export failure was not reported with an error message")) {
+            return 1;
+        }
+    }
+    {
+        // 历史索引状态机：↑ 向旧、↓ 向新或草稿；首项等于草稿时只占一步。
+        if (!check(HistoryNavigation::nextIndex(2, -1, 1, false) == 0,
+                   "history up did not select newest")) {
+            return 1;
+        }
+        if (!check(HistoryNavigation::nextIndex(2, -1, 1, true) == 1,
+                   "history did not skip duplicate draft/first entry")) {
+            return 1;
+        }
+        if (!check(HistoryNavigation::nextIndex(1, -1, 1, true) == -1,
+                   "single duplicate history entry should stay on draft")) {
+            return 1;
+        }
+        if (!check(HistoryNavigation::nextIndex(2, 1, 1, false) == 1,
+                   "history up went past oldest entry")) {
+            return 1;
+        }
+        if (!check(HistoryNavigation::nextIndex(2, 0, -1, false) == -1,
+                   "history down did not return to draft")) {
+            return 1;
+        }
+        if (!check(HistoryNavigation::nextIndex(0, -1, 1, false) == -1,
+                   "empty history produced an index")) {
+            return 1;
+        }
+
+        QJsonArray history;
+        const QJsonObject older{{QStringLiteral("text"), QStringLiteral("older")},
+                                {QStringLiteral("hex"), false},
+                                {QStringLiteral("crlf"), true}};
+        const QJsonObject newer{{QStringLiteral("text"), QStringLiteral("newer")},
+                                {QStringLiteral("hex"), true},
+                                {QStringLiteral("crlf"), false}};
+        history.append(older);
+        history.append(newer);
+        SendHistoryNavigator navigator;
+        navigator.setHistory(&history);
+        const QJsonObject draft{{QStringLiteral("text"), QStringLiteral("my draft")},
+                                {QStringLiteral("hex"), false},
+                                {QStringLiteral("crlf"), false}};
+        QJsonObject applied;
+        if (!check(navigator.active() && navigator.navigate(1, draft, &applied)
+                       && applied == older,
+                   "send history up did not restore newest entry")) {
+            return 1;
+        }
+        if (!check(navigator.navigate(1, draft, &applied) && applied == newer,
+                   "send history up did not restore older entry")) {
+            return 1;
+        }
+        if (!check(!navigator.navigate(1, draft, &applied) && navigator.index() == 1,
+                   "send history up did not stop at oldest entry")) {
+            return 1;
+        }
+        if (!check(navigator.navigate(-1, draft, &applied) && applied == older,
+                   "send history down did not move to newer entry")) {
+            return 1;
+        }
+        if (!check(navigator.navigate(-1, draft, &applied) && applied == draft,
+                   "send history down did not restore draft with HEX/CRLF")) {
+            return 1;
+        }
+        if (!check(!navigator.navigate(-1, draft, &applied) && navigator.index() == -1,
+                   "send history down did not stop at draft")) {
+            return 1;
+        }
+
+        QJsonArray duplicateFirst;
+        duplicateFirst.append(draft);
+        duplicateFirst.append(newer);
+        SendHistoryNavigator duplicateNavigator;
+        duplicateNavigator.setHistory(&duplicateFirst);
+        if (!check(duplicateNavigator.navigate(1, draft, &applied) && applied == newer,
+                   "duplicate draft/first send history entry was not collapsed")) {
+            return 1;
+        }
+
+        navigator.reset();
+        history = QJsonArray();
+        if (!check(!navigator.navigate(-1, draft, &applied) && navigator.index() == -1,
+                   "reverse navigation after clearing history wrote back the old draft")) {
+            return 1;
+        }
+        if (!check(!navigator.active(), "cleared and reset history navigator remained active")) {
+            return 1;
+        }
+    }
+    {
+        // 发送输入框方向键边界：多行中间行优先光标移动，单行/首末行才交给历史回调。
+        SendInputEdit editor;
+        int historyCalls = 0;
+        bool lastHistoryUp = false;
+        editor.setHistoryHandler([&](bool up) {
+            ++historyCalls;
+            lastHistoryUp = up;
+            return true;
+        });
+        editor.setPlainText(QStringLiteral("only line"));
+        QKeyEvent singleUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(&editor, &singleUp);
+        if (!check(historyCalls == 1 && lastHistoryUp && singleUp.isAccepted()
+                       && editor.toPlainText() == QStringLiteral("only line"),
+                   "single-line up did not switch history")) {
+            return 1;
+        }
+        QKeyEvent singleDown(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QApplication::sendEvent(&editor, &singleDown);
+        if (!check(historyCalls == 2 && !lastHistoryUp && singleDown.isAccepted(),
+                   "single-line down did not switch history")) {
+            return 1;
+        }
+
+        editor.setPlainText(QStringLiteral("first\nsecond\nthird"));
+        QTextCursor cursor = editor.textCursor();
+        cursor.setPosition(editor.document()->findBlockByNumber(1).position());
+        editor.setTextCursor(cursor);
+        historyCalls = 0;
+        QKeyEvent middleUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(&editor, &middleUp);
+        if (!check(historyCalls == 0 && editor.textCursor().blockNumber() == 0,
+                   "multi-line up in the middle did not move the cursor first")) {
+            return 1;
+        }
+        cursor = editor.textCursor();
+        cursor.setPosition(editor.document()->findBlockByNumber(1).position());
+        editor.setTextCursor(cursor);
+        QKeyEvent middleDown(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QApplication::sendEvent(&editor, &middleDown);
+        if (!check(historyCalls == 0 && editor.textCursor().blockNumber() == 2,
+                   "multi-line down in the middle did not move the cursor first")) {
+            return 1;
+        }
+        QKeyEvent lastDown(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QApplication::sendEvent(&editor, &lastDown);
+        if (!check(historyCalls == 1 && !lastHistoryUp
+                       && editor.textCursor().blockNumber() == 2,
+                   "last-line down did not hand over to history")) {
+            return 1;
+        }
+        cursor = editor.textCursor();
+        cursor.movePosition(QTextCursor::Start);
+        editor.setTextCursor(cursor);
+        QKeyEvent firstUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(&editor, &firstUp);
+        if (!check(historyCalls == 2 && lastHistoryUp,
+                   "first-line up did not hand over to history")) {
+            return 1;
+        }
+    }
+    {
+        // 程序性替换保留撤销栈：发送文本框与检索单行框都不能把撤销历史清掉。
+        SendInputEdit editor;
+        editor.setPlainText(QStringLiteral("draft"));
+        QTextCursor undoBaselineCursor = editor.textCursor();
+        undoBaselineCursor.movePosition(QTextCursor::End);
+        editor.setTextCursor(undoBaselineCursor);
+        editor.insertPlainText(QStringLiteral(" typed"));
+        if (!check(editor.document()->isUndoAvailable(),
+                   "cannot create send undo baseline")) {
+            return 1;
+        }
+        replacePlainTextPreservingUndo(&editor, QStringLiteral("history entry"));
+        if (!check(editor.toPlainText() == QStringLiteral("history entry")
+                       && editor.document()->isUndoAvailable(),
+                   "send history replacement cleared the undo stack")) {
+            return 1;
+        }
+        editor.undo();
+        if (!check(editor.toPlainText() == QStringLiteral("draft typed"),
+                   "send undo did not restore pre-navigation text")) {
+            return 1;
+        }
+
+        QLineEdit searchEdit;
+        searchEdit.setText(QStringLiteral("draft"));
+        searchEdit.setCursorPosition(searchEdit.text().size());
+        searchEdit.insert(QStringLiteral(" typed"));
+        if (!check(searchEdit.isUndoAvailable(), "cannot create search undo baseline")) {
+            return 1;
+        }
+        replaceLineEditTextPreservingUndo(&searchEdit, QStringLiteral("history entry"));
+        if (!check(searchEdit.text() == QStringLiteral("history entry")
+                       && searchEdit.isUndoAvailable(),
+                   "search history replacement cleared the undo stack")) {
+            return 1;
+        }
+        searchEdit.undo();
+        if (!check(searchEdit.text() == QStringLiteral("draft typed"),
+                   "search undo did not restore pre-navigation text")) {
+            return 1;
+        }
+    }
+    {
+        // 清空历史按钮只响应鼠标左键双击，单击/程序化 click 不触发。
+        DoubleClickButton button;
+        int actions = 0;
+        button.setDoubleClickHandler([&actions]() { ++actions; });
+        const QPointF local(1, 1);
+        QMouseEvent press(QEvent::MouseButtonPress, local, local, Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, local, Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QMouseEvent doubleClick(QEvent::MouseButtonDblClick, local, local, Qt::LeftButton,
+                                Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&button, &press);
+        QApplication::sendEvent(&button, &release);
+        button.click();
+        if (!check(actions == 0, "single/programmatic click triggered destructive history clear")) {
+            return 1;
+        }
+        QApplication::sendEvent(&button, &press);
+        QApplication::sendEvent(&button, &release);
+        QApplication::sendEvent(&button, &doubleClick);
+        QApplication::sendEvent(&button, &release);
+        if (!check(actions == 1, "left double click did not trigger history clear once")) {
+            return 1;
+        }
+        QApplication::sendEvent(&button, &doubleClick);
+        if (!check(actions == 1,
+                   "double click without a fresh first press triggered history clear")) {
             return 1;
         }
     }
