@@ -2194,6 +2194,7 @@ int main(int argc, char *argv[])
                 QPushButton *bootButton = nullptr;
                 QPushButton *startButton = nullptr;
                 QPushButton *transferButton = nullptr;
+                QPushButton *flashButton = nullptr;
                 QPushButton *stopButton = nullptr;
                 for (QPushButton *button : xmodemDialog->findChildren<QPushButton *>()) {
                     if (button->text() == QStringLiteral("BOOT")) {
@@ -2202,6 +2203,8 @@ int main(int argc, char *argv[])
                         startButton = button;
                     } else if (button->text() == QStringLiteral("开始传输文件")) {
                         transferButton = button;
+                    } else if (button->text() == QStringLiteral("导出整片Flash")) {
+                        flashButton = button;
                     } else if (button->text() == QStringLiteral("停止")) {
                         stopButton = button;
                     }
@@ -2212,14 +2215,16 @@ int main(int argc, char *argv[])
                             - (left->mapToGlobal(QPoint(0, 0)).x() + left->width()) == 6;
                 };
                 const bool xmodemButtonsOk = bootButton != nullptr && startButton != nullptr
-                    && transferButton != nullptr && stopButton != nullptr
+                    && transferButton != nullptr && flashButton != nullptr && stopButton != nullptr
                     && bootButton->height() == 28 && startButton->height() == 28
-                    && transferButton->height() == 28 && stopButton->height() == 28
+                    && transferButton->height() == 28 && flashButton->height() == 28
+                    && stopButton->height() == 28
                     && bootButton->y() == startButton->y()
                     && startButton->y() == transferButton->y()
-                    && transferButton->y() == stopButton->y()
+                    && transferButton->y() == flashButton->y()
+                    && flashButton->y() == stopButton->y()
                     && gap(bootButton, startButton) && gap(startButton, transferButton)
-                    && gap(transferButton, stopButton);
+                    && gap(transferButton, flashButton) && gap(flashButton, stopButton);
                 const bool dialogChromeOk = dialogClose != nullptr && mainClose != nullptr
                     && dialogClose->size() == mainClose->size()
                     && dialogEdit != nullptr && mainEdit != nullptr

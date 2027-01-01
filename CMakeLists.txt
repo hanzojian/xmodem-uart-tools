@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(XmodemUartTools VERSION 0.2.25 LANGUAGES CXX)
+project(XmodemUartTools VERSION 0.2.26 LANGUAGES CXX)
 
 include(CTest)
 
@@ -36,6 +36,8 @@ set(UART_TOOL_SOURCES
     src/encodingutils.h
     src/extcommandpanel.cpp
     src/extcommandpanel.h
+    src/flashdump.cpp
+    src/flashdump.h
     src/keywordconfigdialog.cpp
     src/keywordconfigdialog.h
     src/keywordhighlighter.cpp
@@ -110,6 +112,8 @@ if(BUILD_TESTING)
         src/docsearch.h
         src/encodingutils.cpp
         src/encodingutils.h
+        src/flashdump.cpp
+        src/flashdump.h
         src/keywordhighlighter.cpp
         src/keywordhighlighter.h
         src/rxtextformat.h

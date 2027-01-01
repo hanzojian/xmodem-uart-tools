@@ -1,8 +1,11 @@
 #include "xmodemsession.h"
 
+#include "flashdump.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSerialPort>
 #include <QThread>
 
@@ -229,6 +232,28 @@ bool XmodemSession::startBoot()
     return true;
 }
 
+bool XmodemSession::startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength)
+{
+    if (m_busy.exchange(true)) {
+        return false;
+    }
+    if (filePath.isEmpty() || byteLength == 0
+        || static_cast<quint64>(startAddress) + byteLength > 0x100000000ULL) {
+        m_busy.store(false);
+        return false;
+    }
+    if (m_controller == nullptr || !m_controller->isOpenThreadSafe()) {
+        m_busy.store(false);
+        return false;
+    }
+    joinFinishedThread();
+    m_stop.store(false);
+    m_thread = std::thread([this, filePath, startAddress, byteLength]() {
+        runFlashRead(filePath, startAddress, byteLength);
+    });
+    return true;
+}
+
 bool XmodemSession::stop()
 {
     if (!m_busy.load()) {
@@ -329,6 +354,152 @@ void XmodemSession::runBoot()
     }
     m_busy.store(false);
     emit bootFinished(ok && !m_stop.load(), message);
+}
+
+void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64 byteLength)
+{
+    bool ok = false;
+    QString message;
+    bool committed = false;
+    QSaveFile output(filePath);
+    if (m_controller == nullptr || !m_controller->isOpenThreadSafe()) {
+        message = QStringLiteral("串口未打开");
+    } else if (!output.open(QIODevice::WriteOnly)) {
+        message = QStringLiteral("无法创建输出文件：%1").arg(output.errorString());
+    } else {
+        m_totalBytes = static_cast<qint64>(byteLength);
+        m_sentBytes = 0;
+        m_lastProgress = -1;
+        emitProgress(0);
+        m_controller->setReadPaused(true);
+        emit logMessage(QStringLiteral("[Flash] 已暂停后台接收，准备读取 %1 字节（起始地址 0x%2）")
+                            .arg(byteLength)
+                            .arg(startAddress, 8, 16, QLatin1Char('0')));
+        m_controller->executeExclusive([&](QSerialPort *port) {
+            m_exclusivePort = port;
+            m_prefetched.clear();
+            m_receivedQueue.clear();
+            if (m_stop.load()) {
+                message = QStringLiteral("用户终止读取");
+            } else if (!triggerBoot()) {
+                message = m_stop.load() ? QStringLiteral("用户终止 BOOT")
+                                        : QStringLiteral("无法进入 BOOT 模式");
+            } else {
+                m_bootModeKnown.store(true);
+                const QByteArray command = QByteArray("r.b ")
+                    + QByteArray::number(startAddress, 16) + ' '
+                    + QByteArray::number(static_cast<qulonglong>(byteLength)) + "\r\n";
+                emit logMessage(QStringLiteral("[Flash] 已进入 BOOT，发送命令：%1")
+                                    .arg(QString::fromLatin1(command).trimmed()));
+                if (!writeData(command)) {
+                    message = QStringLiteral("发送 Flash 读取命令失败");
+                } else {
+                    FlashDumpParser parser(startAddress, byteLength);
+                    QByteArray pending;
+                    QString readError;
+                    auto lastDataAt = std::chrono::steady_clock::now();
+                    const quint64 estimatedTextBytes = ((byteLength + 15) / 16) * 59;
+                    const qint64 baudRate = qMax(1, m_controller->settings().baudRate);
+                    const quint64 estimatedMs = estimatedTextBytes * 10000ULL / quint64(baudRate);
+                    const auto deadline = std::chrono::steady_clock::now()
+                        + std::chrono::milliseconds(qMin<quint64>(
+                            estimatedMs * 3 + 60000ULL, 12ULL * 3600ULL * 1000ULL));
+                    const auto processPending = [&]() -> bool {
+                        for (;;) {
+                            int splitAt = -1;
+                            int separatorLength = 1;
+                            for (int index = 0; index < pending.size(); ++index) {
+                                const char value = pending.at(index);
+                                if (value == '\r' || value == '\n') {
+                                    splitAt = index;
+                                    if (value == '\r' && index + 1 < pending.size()
+                                        && pending.at(index + 1) == '\n') {
+                                        separatorLength = 2;
+                                    }
+                                    break;
+                                }
+                            }
+                            if (splitAt < 0) {
+                                break;
+                            }
+                            const QByteArray line = pending.left(splitAt);
+                            pending.remove(0, splitAt + separatorLength);
+                            const FlashDumpParser::ParsedLine parsed = parser.parseLine(line);
+                            if (parsed.kind == FlashDumpParser::Kind::Error) {
+                                readError = parsed.error;
+                                return false;
+                            }
+                            if (parsed.kind == FlashDumpParser::Kind::Data) {
+                                if (output.write(parsed.data) != parsed.data.size()) {
+                                    readError = QStringLiteral("写入输出文件失败：%1")
+                                                    .arg(output.errorString());
+                                    return false;
+                                }
+                                m_sentBytes = static_cast<qint64>(parser.receivedBytes());
+                                emitProgress(static_cast<int>(
+                                    parser.receivedBytes() * 100 / byteLength));
+                            }
+                        }
+                        return true;
+                    };
+                    while (!m_stop.load() && !parser.complete() && readError.isEmpty()) {
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now >= deadline) {
+                            readError = QStringLiteral("读取超时：已收到 %1 / %2 字节")
+                                            .arg(parser.receivedBytes()).arg(byteLength);
+                            break;
+                        }
+                        if (now - lastDataAt > std::chrono::seconds(30)) {
+                            readError = QStringLiteral("超过 30 秒未收到设备的 Flash 数据（已收到 %1 / %2 字节）")
+                                            .arg(parser.receivedBytes()).arg(byteLength);
+                            break;
+                        }
+                        if (m_exclusivePort->bytesAvailable() == 0) {
+                            m_exclusivePort->waitForReadyRead(50);
+                        }
+                        const QByteArray chunk = m_exclusivePort->readAll();
+                        if (chunk.isEmpty()) {
+                            continue;
+                        }
+                        lastDataAt = std::chrono::steady_clock::now();
+                        pending.append(chunk);
+                        if (!processPending()) {
+                            break;
+                        }
+                    }
+                    if (!m_stop.load() && readError.isEmpty() && parser.complete()) {
+                        if (output.commit()) {
+                            committed = true;
+                            ok = true;
+                            emitProgress(100);
+                            message = QStringLiteral("Flash 导出完成：%1 字节").arg(byteLength);
+                        } else {
+                            message = QStringLiteral("保存 Flash 文件失败：%1").arg(output.errorString());
+                        }
+                    } else if (readError.isEmpty()) {
+                        readError = m_stop.load()
+                            ? QStringLiteral("用户终止读取（已收到 %1 / %2 字节）")
+                                  .arg(parser.receivedBytes()).arg(byteLength)
+                            : QStringLiteral("未收到完整 Flash 数据（%1 / %2 字节）")
+                                  .arg(parser.receivedBytes()).arg(byteLength);
+                    }
+                    if (message.isEmpty() && !readError.isEmpty()) {
+                        message = readError;
+                    }
+                }
+            }
+            m_exclusivePort = nullptr;
+        });
+        if (!committed) {
+            output.cancelWriting();
+        }
+        m_controller->setReadPaused(false);
+        if (!ok) {
+            m_bootModeKnown.store(false);
+        }
+    }
+    m_busy.store(false);
+    emit flashReadFinished(ok && !m_stop.load(), message, filePath);
 }
 
 int XmodemSession::readPmicReg(const QByteArray &address)

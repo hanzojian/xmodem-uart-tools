@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -21,6 +22,7 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QMessageBox>
 #include <QVBoxLayout>
 
@@ -154,14 +156,20 @@ XmodemDialog::XmodemDialog(AppConfig *config, QWidget *parent)
     m_transferButton->setToolTip(QStringLiteral(
         "设备已经进入 XMODEM 接收状态（串口里能看到 Receiving XModem 和连续的 C）时使用：\n"
         "只传输固件文件，不触发 BOOT、不发送地址/擦除命令。"));
+    m_flashButton = new QPushButton(QStringLiteral("导出整片Flash"), this);
+    m_flashButton->setObjectName("exportFlashButton");
+    m_flashButton->setToolTip(QStringLiteral(
+        "自动进入 BOOT 并发送 r.b 8000000 4194304，读取 0x08000000 起 4 MiB，\n"
+        "校验 HEX 地址连续后保存为 .bin。仅适用于支持 r.b 且整片 Flash 为 4 MiB 的设备。"));
     m_stopButton = new QPushButton(QStringLiteral("停止"), this);
-    for (QPushButton *button : {m_bootButton, m_startButton, m_transferButton, m_stopButton}) {
+    for (QPushButton *button : {m_bootButton, m_startButton, m_transferButton, m_flashButton, m_stopButton}) {
         button->setFixedHeight(28);
     }
     m_stopButton->setEnabled(false);
     buttons->addWidget(m_bootButton);
     buttons->addWidget(m_startButton);
     buttons->addWidget(m_transferButton);
+    buttons->addWidget(m_flashButton);
     buttons->addWidget(m_stopButton);
     grid->addLayout(buttons, 4, 0, 1, 5);
     contentLayout->addWidget(group);
@@ -254,6 +262,31 @@ XmodemDialog::XmodemDialog(AppConfig *config, QWidget *parent)
         rememberFirmware(path);
         emit transferRequested(path, address);
     });
+    connect(m_flashButton, &QPushButton::clicked, this, [this]() {
+        constexpr quint32 startAddress = 0x08000000u;
+        constexpr quint64 byteLength = 4194304ULL;
+        QString directory = m_config->value(QStringLiteral("flash_export_dir")).toString();
+        if (directory.isEmpty() || !QFileInfo(directory).isDir()) {
+            directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        }
+        if (directory.isEmpty() || !QFileInfo(directory).isDir()) {
+            directory = QDir::homePath();
+        }
+        const QString suggested = QDir(directory).filePath(
+            QStringLiteral("flash_%1.bin").arg(QDateTime::currentDateTime().toString(
+                QStringLiteral("yyyyMMdd_HHmmss"))));
+        QString filePath = QFileDialog::getSaveFileName(
+            this, QStringLiteral("导出整片 Flash"), suggested,
+            QStringLiteral("BIN Files (*.bin);;All Files (*.*)"));
+        if (filePath.isEmpty()) {
+            return;
+        }
+        if (QFileInfo(filePath).suffix().isEmpty()) {
+            filePath += QStringLiteral(".bin");
+        }
+        m_config->setValue(QStringLiteral("flash_export_dir"), QFileInfo(filePath).absolutePath());
+        emit flashExportRequested(filePath, startAddress, byteLength);
+    });
     connect(m_stopButton, &QPushButton::clicked, this, &XmodemDialog::stopRequested);
     connect(m_historyCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         // 对齐 python _on_history_selected：第 0 项是占位，不覆盖已填写的路径
@@ -295,6 +328,7 @@ void XmodemDialog::setBusy(bool busy)
     m_bootButton->setEnabled(!busy);
     m_startButton->setEnabled(!busy);
     m_transferButton->setEnabled(!busy);
+    m_flashButton->setEnabled(!busy);
     m_stopButton->setEnabled(busy);
     m_fileEdit->setEnabled(!busy);
     m_addressEdit->setEnabled(!busy);
@@ -422,7 +456,7 @@ void XmodemDialog::closeEvent(QCloseEvent *event)
 {
     if (m_stopButton->isEnabled()) {
         QMessageBox::warning(this, QStringLiteral("提示"),
-                             QStringLiteral("烧录进行中，请先停止操作"));
+                             QStringLiteral("操作进行中，请先停止操作"));
         event->ignore();
         return;
     }

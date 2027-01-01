@@ -32,6 +32,7 @@ signals:
     // 设备已自行进入 XMODEM 接收态时使用：只传文件，不触发 BOOT
     // 设备已自行进入 XMODEM 接收态时使用：只传文件，并按地址发送运行命令
     void transferRequested(QString filePath, quint32 startAddress);
+    void flashExportRequested(QString filePath, quint32 startAddress, quint64 byteLength);
     void stopRequested();
 
 private:
@@ -55,5 +56,6 @@ private:
     QPushButton *m_bootButton = nullptr;
     QPushButton *m_startButton = nullptr;
     QPushButton *m_transferButton = nullptr;
+    QPushButton *m_flashButton = nullptr;
     QPushButton *m_stopButton = nullptr;
 };

@@ -200,9 +200,11 @@ private:
     void startXmodemBurn(const QString &filePath, quint32 startAddress, quint32 eraseLength,
                          bool useAicFastBaud, qint32 aicFastBaudRate);
     void startXmodemTransfer(const QString &filePath, quint32 startAddress);
+    void startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength);
     void startXmodemBoot();
     void stopXmodem();
     void finishXmodem(bool ok, const QString &message);
+    void finishFlashRead(bool ok, const QString &message, const QString &filePath);
     void finishBoot(bool ok, const QString &message);
     void appendXmodemLog(const QString &message);
     // 脚本压测：首次打开时惰性创建引擎与对话框（对齐 python _show_script_dialog）

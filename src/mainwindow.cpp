@@ -1355,10 +1355,12 @@ void MainWindow::buildUi()
     connect(m_xmodemDialog, &XmodemDialog::bootRequested, this, &MainWindow::startXmodemBoot);
     connect(m_xmodemDialog, &XmodemDialog::burnRequested, this, &MainWindow::startXmodemBurn);
     connect(m_xmodemDialog, &XmodemDialog::transferRequested, this, &MainWindow::startXmodemTransfer);
+    connect(m_xmodemDialog, &XmodemDialog::flashExportRequested, this, &MainWindow::startFlashRead);
     connect(m_xmodemDialog, &XmodemDialog::stopRequested, this, &MainWindow::stopXmodem);
     connect(m_xmodemSession, &XmodemSession::logMessage, this, &MainWindow::appendXmodemLog);
     connect(m_xmodemSession, &XmodemSession::progressChanged, m_xmodemDialog, &XmodemDialog::setProgress);
     connect(m_xmodemSession, &XmodemSession::burnFinished, this, &MainWindow::finishXmodem);
+    connect(m_xmodemSession, &XmodemSession::flashReadFinished, this, &MainWindow::finishFlashRead);
     connect(m_xmodemSession, &XmodemSession::bootFinished, this, &MainWindow::finishBoot);
     connect(m_dtrButton, &QPushButton::toggled, this, [this](bool enabled) {
         if (m_xmodemSession->isBusy()) {
@@ -5009,6 +5011,37 @@ void MainWindow::startXmodemTransfer(const QString &filePath, quint32 startAddre
     }
 }
 
+void MainWindow::startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength)
+{
+    if (m_xmodemSession->isBusy()) {
+        return;
+    }
+    if (!m_serial.isOpen()) {
+        QMessageBox::warning(m_xmodemDialog, QStringLiteral("Flash 导出"),
+                             QStringLiteral("请先打开串口，再导出整片 Flash。"));
+        flashPortButton();
+        return;
+    }
+    m_xmodemDialog->setBusy(true);
+    m_xmodemDialog->resetProgress();
+    m_xmodemDialog->setProgress(0, 0, static_cast<qint64>(byteLength));
+    m_sendButton->setEnabled(false);
+    m_commandPanel->setEnabled(false);
+    m_openButton->setEnabled(false);
+    appendXmodemLog(QStringLiteral("[Flash] 准备导出 %1 字节，输出：%2")
+                        .arg(byteLength)
+                        .arg(QDir::toNativeSeparators(filePath)));
+    if (!m_xmodemSession->startFlashRead(filePath, startAddress, byteLength)) {
+        m_xmodemDialog->setBusy(false);
+        m_sendButton->setEnabled(true);
+        m_commandPanel->setEnabled(true);
+        m_openButton->setEnabled(true);
+        appendXmodemLog(QStringLiteral("[Flash] 无法启动导出（串口未打开或当前正忙）"));
+        QMessageBox::warning(m_xmodemDialog, QStringLiteral("Flash 导出"),
+                             QStringLiteral("无法启动 Flash 导出，请确认串口已打开且没有其他操作。"));
+    }
+}
+
 void MainWindow::startXmodemBoot()
 {
     if (m_xmodemSession->isBusy()) {
@@ -5061,6 +5094,25 @@ void MainWindow::finishBoot(bool ok, const QString &message)
     m_commandPanel->setEnabled(true);
     m_openButton->setEnabled(true);
     appendXmodemLog(QStringLiteral("[XMODEM] %1").arg(message));
+}
+
+void MainWindow::finishFlashRead(bool ok, const QString &message, const QString &filePath)
+{
+    m_xmodemDialog->setBusy(false);
+    m_sendButton->setEnabled(true);
+    m_commandPanel->setEnabled(true);
+    m_openButton->setEnabled(true);
+    const QString nativePath = QDir::toNativeSeparators(filePath);
+    if (ok) {
+        appendXmodemLog(QStringLiteral("[Flash] %1：%2").arg(message, nativePath));
+        QMessageBox::information(m_xmodemDialog, QStringLiteral("Flash 导出完成"),
+                                 QStringLiteral("%1\n\n%2").arg(message, nativePath));
+    } else {
+        appendXmodemLog(QStringLiteral("[Flash] 导出失败：%1").arg(message));
+        if (!message.contains(QStringLiteral("用户终止"))) {
+            QMessageBox::warning(m_xmodemDialog, QStringLiteral("Flash 导出失败"), message);
+        }
+    }
 }
 
 QString MainWindow::currentLineEnding() const

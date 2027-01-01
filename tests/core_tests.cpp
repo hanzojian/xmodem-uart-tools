@@ -7,6 +7,7 @@
 #include "rxtextformat.h"
 #include "serialreceivequeue.h"
 #include "serialcontroller.h"
+#include "flashdump.h"
 #include "terminalview.h"
 #include "xmodemsession.h"
 
@@ -1337,6 +1338,65 @@ int main(int argc, char *argv[])
         QApplication::sendEvent(&button, &doubleClick);
         if (!check(actions == 1,
                    "double click without a fresh first press triggered history clear")) {
+            return 1;
+        }
+    }
+    {
+        // r.b 文本转储解析：命令回显/提示符忽略，地址连续才写入；损坏/缺行必须报错。
+        FlashDumpParser parser(0x08000000u, 32);
+        if (!check(parser.parseLine(QByteArray("r.b 8000000 4194304")).kind
+                       == FlashDumpParser::Kind::Ignored,
+                   "flash parser accepted command echo")) {
+            return 1;
+        }
+        if (!check(parser.parseLine(QByteArray("\x1b[32mBoot > \x1b[0m")).kind
+                       == FlashDumpParser::Kind::Ignored,
+                   "flash parser accepted ANSI prompt")) {
+            return 1;
+        }
+        const auto first = parser.parseLine(
+            QByteArray("08000000: 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF"));
+        const auto second = parser.parseLine(
+            QByteArray("08000010: 10 20 30 40 50 60 70 80 90 A0 B0 C0 D0 E0 F0 00"));
+        if (!check(first.kind == FlashDumpParser::Kind::Data && first.data.size() == 16
+                       && second.kind == FlashDumpParser::Kind::Data && second.data.size() == 16
+                       && parser.complete() && parser.receivedBytes() == 32
+                       && first.data.at(0) == '\0' && first.data.at(2) == '\x22'
+                       && second.data.at(15) == '\0',
+                   "flash parser did not decode 4 MiB HEX line format")) {
+            return 1;
+        }
+        // 相同旧地址重复输出不会重复写入。
+        if (!check(parser.parseLine(QByteArray("08000000: 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF")).kind
+                       == FlashDumpParser::Kind::Ignored,
+                   "flash parser duplicated completed data")) {
+            return 1;
+        }
+        FlashDumpParser gap(0x08000000u, 32);
+        if (!check(gap.parseLine(QByteArray("08000010: 10 20 30 40 50 60 70 80 90 A0 B0 C0 D0 E0 F0 00")).kind
+                       == FlashDumpParser::Kind::Error,
+                   "flash parser did not reject missing first line")) {
+            return 1;
+        }
+        FlashDumpParser invalid(0x08000000u, 32);
+        if (!check(invalid.parseLine(QByteArray("08000000: 00 11 GG 33 44 55 66 77 88 99 AA BB CC DD EE FF")).kind
+                       == FlashDumpParser::Kind::Error,
+                   "flash parser did not reject invalid byte token")) {
+            return 1;
+        }
+        FlashDumpParser shortRange(0x08000000u, 4);
+        if (!check(shortRange.parseLine(QByteArray("08000000: 00 11 22 33 44 55 66 77")).kind
+                       == FlashDumpParser::Kind::Error,
+                   "flash parser did not reject data beyond requested range")) {
+            return 1;
+        }
+        FlashDumpParser partial(0x08000000u, 8);
+        if (!check(partial.parseLine(QByteArray("08000000: 00 11 22 33")).kind
+                       == FlashDumpParser::Kind::Data
+                       && partial.parseLine(QByteArray("08000004: 44 55 66 77")).kind
+                           == FlashDumpParser::Kind::Data
+                       && partial.complete(),
+                   "flash parser did not accept shorter contiguous lines")) {
             return 1;
         }
     }

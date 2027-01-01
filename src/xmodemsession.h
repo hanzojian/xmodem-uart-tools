@@ -22,6 +22,8 @@ public:
     // 设备已经进入 XMODEM 接收态（自己发了 x 地址 长度）：只传文件，不触发 BOOT/擦除
     bool startTransferOnly(const QString &filePath, int blockSize = 1024,
                            const QByteArray &runCommand = QByteArray());
+    // 自动进入 BOOT 后发送 r.b 并解析文本 HEX 转储，完整校验通过才提交为 .bin 文件。
+    bool startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength);
     bool startBoot();
     bool stop();
     bool isBusy() const;
@@ -33,6 +35,7 @@ signals:
     void logMessage(const QString &message);
     void progressChanged(int percent, qint64 sentBytes, qint64 totalBytes);
     void burnFinished(bool ok, const QString &message);
+    void flashReadFinished(bool ok, const QString &message, const QString &filePath);
     void bootFinished(bool ok, const QString &message);
 
 private:
@@ -42,6 +45,7 @@ private:
                  quint32 startAddress, quint32 eraseLength,
                  int blockSize, bool useAicFastBaud, qint32 aicFastBaudRate);
     void runBoot();
+    void runFlashRead(QString filePath, quint32 startAddress, quint64 byteLength);
     bool triggerBoot();
     int readPmicReg(const QByteArray &address);
     bool tryApplicationReset(bool allowed, QByteArray &feedback);
