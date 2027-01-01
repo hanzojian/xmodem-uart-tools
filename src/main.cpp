@@ -48,6 +48,7 @@
 #include "diagnostics.h"
 #include "mainwindow.h"
 #include "serialcontroller.h"
+#include "startuptiming.h"
 #include "terminalview.h"
 #include "xmodemsession.h"
 
@@ -112,6 +113,12 @@ int runSerialLoopbackTest(const QString &portName, qint32 baudRate, qsizetype by
     }
     QComboBox *portCombo = window.findChild<QComboBox *>(QStringLiteral("portCombo"));
     QComboBox *baudCombo = window.findChild<QComboBox *>(QStringLiteral("baudCombo"));
+    QElapsedTimer portWait;
+    portWait.start();
+    while (portCombo != nullptr && portCombo->findData(portName) < 0 && portWait.elapsed() < 1200) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
     const int portIndex = portCombo != nullptr ? portCombo->findData(portName) : -1;
     if (portCombo == nullptr || baudCombo == nullptr || portIndex < 0) {
         std::fprintf(stderr, "[serial-loopback] requested port is not listed in the UI\n");
@@ -304,7 +311,9 @@ int runSerialLoopbackTest(const QString &portName, qint32 baudRate, qsizetype by
 
 int main(int argc, char *argv[])
 {
+    StartupTiming::begin();
     QApplication application(argc, argv);
+    StartupTiming::mark("qapplication_ready");
     QApplication::setApplicationName("XMODEM UART Tools");
     // 对齐 python main.py：启动即开启诊断日志（auto-gen/diagnostics/runtime.log），
     // 只记录启动/退出、连接状态、串口异常、接收积压等关键事件，不记录收发载荷。
@@ -313,7 +322,9 @@ int main(int argc, char *argv[])
     Diagnostics::event(QStringLiteral("INFO"),
                        QStringLiteral("启动 v%1; Qt=%2")
                            .arg(QStringLiteral(APP_VERSION), QString::fromLatin1(qVersion())));
+    StartupTiming::mark("diagnostics_ready");
     QApplication::setStyle(new FastTooltipStyle(QStyleFactory::create("Fusion")));
+    StartupTiming::mark("style_ready");
     const QStringList arguments = application.arguments();
     const int loopbackTestIndex = arguments.indexOf("--serial-loopback-test");
     if (loopbackTestIndex >= 0) {
@@ -414,8 +425,17 @@ int main(int argc, char *argv[])
         return exitCode;
     }
 
+    StartupTiming::mark("before_mainwindow");
     MainWindow window;
+    StartupTiming::mark("after_mainwindow");
     window.show();
+    StartupTiming::mark("window_shown");
+    QTimer::singleShot(0, &window, []() { StartupTiming::mark("first_event_loop_turn"); });
+    QTimer::singleShot(50, &window, []() { StartupTiming::mark("after_50ms"); });
+    QTimer::singleShot(150, &window, []() {
+        StartupTiming::mark("after_150ms");
+        StartupTiming::flush();
+    });
 
     // 对齐 python main.py 的 check_diagnostics：写盘失败只提示一次，串口仍可使用
     {
@@ -1454,15 +1474,16 @@ int main(int argc, char *argv[])
                 const int displaySize = fontSizeSpin != nullptr ? fontSizeSpin->value() : pointSize;
                 const QString hack = QStringLiteral("Hack");
                 const QString wenYuan = QStringLiteral("WenYuan Serif SC");
+                const bool simSunInstalled = QFontDatabase::hasFamily(QStringLiteral("SimSun"));
                 // Easycom 的回退链是 Hack -> SimSun -> WenYuan Serif SC；
                 // Windows 有 SimSun 时中文就用宋体，WenYuan 只是兜底。
-                const QString cjkFace = QFontDatabase::hasFamily(QStringLiteral("SimSun"))
-                    ? QStringLiteral("SimSun") : wenYuan;
+                const QString cjkFace = simSunInstalled ? QStringLiteral("SimSun") : wenYuan;
                 QStringList expectedFamilies{hack};
-                if (cjkFace == QStringLiteral("SimSun")) {
+                if (simSunInstalled) {
                     expectedFamilies.append(QStringLiteral("SimSun"));
+                } else {
+                    expectedFamilies.append(wenYuan);
                 }
-                expectedFamilies.append(wenYuan);
                 const bool fontUniformOk = mismatches.isEmpty() && receiveView
                     && interfaceInfo.family() == hack && terminalInfo.family() == hack
                     && terminalInfo.fixedPitch() && terminalInfo.pointSize() == displaySize
@@ -1525,12 +1546,15 @@ int main(int argc, char *argv[])
                         checkCjk(text, button);
                     }
                 }
-                // 只有 Hack 一个字族时走应用级 Han 回退，此时中文应由注册的 WenYuan 兜底。
-                QFont primaryOnly = window.font();
-                primaryOnly.setFamilies({hack});
-                checkGlyphRuns(QStringLiteral("applicationFallback"), primaryOnly, wenYuan);
+                // 系统缺少 SimSun 时由注册的 WenYuan 兜底；已有 SimSun 时无需加载 15 MB 的 WenYuan。
+                if (!simSunInstalled) {
+                    QFont primaryOnly = window.font();
+                    primaryOnly.setFamilies({hack});
+                    checkGlyphRuns(QStringLiteral("applicationFallback"), primaryOnly, wenYuan);
+                }
                 const bool cjkFontOk = cjkMismatches.isEmpty()
-                    && QFontDatabase::applicationFallbackFontFamilies(QChar::Script_Han).contains(wenYuan);
+                    && (simSunInstalled
+                        || QFontDatabase::applicationFallbackFontFamilies(QChar::Script_Han).contains(wenYuan));
                 std::fprintf(stderr, "[selftest] cjkFontOk=%d mismatches='%s'\n", int(cjkFontOk),
                              cjkMismatches.join(QStringLiteral(", ")).toUtf8().constData());
                 std::fflush(stderr);

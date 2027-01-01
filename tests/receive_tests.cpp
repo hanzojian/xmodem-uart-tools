@@ -12,6 +12,7 @@
 #include <QDialog>
 #include <QSpinBox>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QDateTime>
 #include <QDir>
 #include <QDebug>
@@ -194,6 +195,19 @@ int runSoak(int seconds, qint32 baudRate, bool withSearch, bool withChaos, bool 
         }
         return nullptr;
     };
+    const auto doubleClick = [](QPushButton *button) {
+        const QPointF local = button->rect().center();
+        QMouseEvent press(QEvent::MouseButtonPress, local, local, Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, local, Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QMouseEvent dblclick(QEvent::MouseButtonDblClick, local, local, Qt::LeftButton,
+                             Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(button, &press);
+        QApplication::sendEvent(button, &release);
+        QApplication::sendEvent(button, &dblclick);
+        QApplication::sendEvent(button, &release);
+    };
     int chaosToggles = 0;
     qint64 seqAtLastReset = 0; // 清空/切终端模式后，完整性基线重新起算
     QTimer chaos;
@@ -322,8 +336,8 @@ int runSoak(int seconds, qint32 baudRate, bool withSearch, bool withChaos, bool 
                 break;
             }
             case 14:
-                if (auto *button = byTip(QStringLiteral("清除发送历史"))) {
-                    button->click();
+                if (auto *button = byTip(QStringLiteral("双击清空发送历史"))) {
+                    doubleClick(button);
                 }
                 break;
             case 15:
@@ -1310,7 +1324,15 @@ int runXmodemTests();
 
 int main(int argc, char *argv[])
 {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
+    bool nativePlatform = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QStringLiteral("--native")) {
+            nativePlatform = true;
+        }
+    }
+    if (!nativePlatform) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
     QApplication application(argc, argv);
     const int pythonTest = application.arguments().indexOf(QStringLiteral("--python-script-sim"));
     if (pythonTest >= 0) {

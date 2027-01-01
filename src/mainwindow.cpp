@@ -10,6 +10,7 @@
 #include "receivetextexport.h"
 #include "sendinputedit.h"
 #include "shareddata.h"
+#include "startuptiming.h"
 #include "terminalview.h"
 #include "themeddialog.h"
 #include "windowtitlebar.h"
@@ -165,11 +166,20 @@ const QString cjkFallbackFamily()
 const QStringList &easycomFontFamilies()
 {
     static const QStringList families = [] {
+        StartupTiming::mark("fonts_begin");
+        const bool hasSimSun = QFontDatabase::hasFamily(QStringLiteral("SimSun"));
         const QString hack = loadFontFamily(QStringLiteral(":/fonts/Hack-Regular.ttf"),
                                             QStringLiteral("Hack"));
-        const QString wenYuan = loadFontFamily(QStringLiteral(":/fonts/WenYuanSerifSC-Regular.ttf"),
-                                               QStringLiteral("WenYuan Serif SC"));
-        if (!wenYuan.isEmpty()) {
+        StartupTiming::mark("hack_loaded");
+        // WenYuan 是 15 MB 的内置兜底字体。Windows 已有 SimSun 时实际不会使用它，
+        // 此时跳过注册，避免启动时初始化整份字体数据库和后续字体匹配开销。
+        QString wenYuan;
+        if (!hasSimSun) {
+            wenYuan = loadFontFamily(QStringLiteral(":/fonts/WenYuanSerifSC-Regular.ttf"),
+                                     QStringLiteral("WenYuan Serif SC"));
+        }
+        StartupTiming::mark("wenyuan_loaded");
+        if (!wenYuan.isEmpty() && !hasSimSun) {
             // Keep Han fallback consistent even on Qt paths that carry only the primary family.
             QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, wenYuan);
         }
@@ -177,11 +187,9 @@ const QStringList &easycomFontFamilies()
         if (!hack.isEmpty()) {
             result.append(hack);
         }
-        const QString simSun = QStringLiteral("SimSun");
-        if (QFontDatabase::hasFamily(simSun)) {
-            result.append(simSun);
-        }
-        if (!wenYuan.isEmpty()) {
+        if (hasSimSun) {
+            result.append(QStringLiteral("SimSun"));
+        } else if (!wenYuan.isEmpty()) {
             result.append(wenYuan);
         }
         return result;
@@ -238,7 +246,16 @@ QFont makeDisplayFont(int pointSize)
 // 检索色块 = search_h * 0.9
 int searchControlHeight()
 {
-    return int(1.8 * QFontMetrics(makeDisplayFont(11)).lineSpacing());
+    static const int height = [] {
+        QFont font = makeDisplayFont(11);
+        const QStringList families = font.families();
+        if (!families.isEmpty()) {
+            // 主字体 Hack 的字高决定行距；查询西文行高无需让 Qt 再解析中文回退族。
+            font.setFamilies({families.first()});
+        }
+        return int(1.8 * QFontMetrics(font).lineSpacing());
+    }();
+    return height;
 }
 
 // python SendPanel._hex_clean/_hex_format_pairs/_map_hex_cursor_pos/_hex_to_bytes_lenient
@@ -547,8 +564,19 @@ void MainWindow::saveKeywordGroups(const QJsonArray &groups) const
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_serial(this)
 {
+    StartupTiming::mark("mainwindow_ctor_enter");
     m_sendHistoryNavigator.setHistory(&m_sendHistory);
+    // 在创建子控件之前应用界面字体，让所有控件直接继承，避免窗口建好后再向整棵控件树传播字体。
+    const QFont startupInterfaceFont = makeInterfaceFont(UiFontSizePt);
+    if (QApplication::font() != startupInterfaceFont) {
+        QApplication::setFont(startupInterfaceFont);
+    }
+    if (this->font() != startupInterfaceFont) {
+        setFont(startupInterfaceFont);
+    }
+    StartupTiming::mark("startup_interface_font_applied");
     buildUi();
+    StartupTiming::mark("buildui_done");
     m_receiveTextExporter = new ReceiveTextExporter(this);
     m_receiveTextExporter->setBusyHandler([this](bool busy) {
         if (m_saveButton != nullptr) {
@@ -561,9 +589,15 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
     restoreSettings();
+    StartupTiming::mark("restore_settings_done");
     m_receiveView->setDisplayLimit(
         qMax(1, m_config.value("buffer_size_mb", DefaultBufferSizeMb).toInt()) * 1024 * 1024);
-    refreshPorts();
+    // 串口枚举可能耗时近百毫秒；等首帧显示后再刷新，避免阻塞窗口首次呈现。
+    QTimer::singleShot(200, this, [this]() {
+        StartupTiming::mark("deferred_refresh_ports_begin");
+        refreshPorts();
+        StartupTiming::mark("deferred_refresh_ports_end");
+    });
     QTimer::singleShot(0, this, &MainWindow::showFirstUseNoticeIfNeeded);
 
     connect(&m_serial, &SerialController::received, this, &MainWindow::consumeReceived);
@@ -673,6 +707,7 @@ MainWindow::MainWindow(QWidget *parent)
             m_reconnectPort.clear();
         }
     });
+    StartupTiming::mark("ctor_end");
 }
 
 void MainWindow::setAlwaysOnTop(bool on)
@@ -693,6 +728,7 @@ void MainWindow::setAlwaysOnTop(bool on)
 
 void MainWindow::buildUi()
 {
+    StartupTiming::mark("buildui_enter");
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setWindowTitle(QStringLiteral("串口调试工具"));
     setWindowIcon(QIcon(":/icon/app-easycom.ico"));
@@ -764,6 +800,7 @@ void MainWindow::buildUi()
         return button;
     };
 
+    StartupTiming::mark("before_serial_panel");
     auto *serialPanel = new QFrame(content);
     serialPanel->setObjectName("serialPanel");
     auto *serialLayout = new QVBoxLayout(serialPanel);
@@ -776,8 +813,11 @@ void MainWindow::buildUi()
     m_portCombo = new QComboBox(serialPanel);
     m_portCombo->setObjectName("portCombo");
     m_portCombo->setFixedHeight(28);
+    StartupTiming::mark("serial_port_combo_created");
     makeLockedCombo(m_portCombo);
+    StartupTiming::mark("serial_port_combo_editable");
     m_baudCombo = new QComboBox(serialPanel);
+    StartupTiming::mark("serial_baud_combo_created");
     m_baudCombo->setObjectName("baudCombo");
     m_baudCombo->setFixedHeight(28);
     // 对齐 python 版 BAUD_RATES（含 1500000）+ 允许手动输入任意值
@@ -811,14 +851,17 @@ void MainWindow::buildUi()
     m_stopBitsCombo->addItems({"1", "1.5", "2"});
     m_stopBitsCombo->setFixedHeight(28);
     makeLockedCombo(m_stopBitsCombo);
+    StartupTiming::mark("serial_combos_created");
     // 对齐 python SerialConfigPanel._build_ui：串口行控件统一宽度 = 8 个 "W" 的宽度。
     // python 的 ctrl_w 是在 apply_theme 之前用 Qt 默认 UI 字体（本机 Microsoft YaHei UI 9pt）
     // 算出的 96px；主题换成 Hack 后该宽度不变，故这里固定用同一基准复现。
     QFont serialWidthFont;
     serialWidthFont.setFamily(QStringLiteral("Microsoft YaHei UI"));
     serialWidthFont.setPointSize(9);
+    StartupTiming::mark("before_serial_width_metrics");
     const int serialControlWidth =
         QFontMetrics(serialWidthFont).horizontalAdvance(QLatin1Char('W')) * 8;
+    StartupTiming::mark("after_serial_width_metrics");
     for (QWidget *control : {static_cast<QWidget *>(m_portCombo),
                              static_cast<QWidget *>(m_baudCombo),
                              static_cast<QWidget *>(m_noteEdit),
@@ -933,6 +976,7 @@ void MainWindow::buildUi()
         advancedPanel->setVisible(expanded);
     });
     contentLayout->addWidget(serialPanel);
+    StartupTiming::mark("after_serial_panel");
 
     auto *leftPanel = new QWidget(content);
     leftPanel->setObjectName("leftPanel");
@@ -955,7 +999,9 @@ void MainWindow::buildUi()
 
     auto *receiveBody = new QHBoxLayout;
     receiveBody->setSpacing(0);
+    StartupTiming::mark("before_terminal_view");
     m_receiveView = new TerminalView(receiveFrame);
+    StartupTiming::mark("after_terminal_view");
     m_receiveView->setObjectName("receiveView");
     m_receiveView->setReadOnly(true);
     // 对齐 python RX_DISPLAY_MAX_LINES = 999999：上限过小（曾为 100000）时 Qt 会静默丢弃旧块，
@@ -968,6 +1014,7 @@ void MainWindow::buildUi()
     m_receiveSelLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_receiveSelLabel->hide();
     receiveBody->addWidget(m_receiveView, 1);
+    StartupTiming::mark("after_receive_view_setup");
 
     auto *receiveTools = new QWidget(receiveFrame);
     receiveTools->setObjectName("toolRail");
@@ -1001,8 +1048,10 @@ void MainWindow::buildUi()
     receiveToolLayout->addStretch();
     receiveBody->addWidget(receiveTools);
     receiveLayout->addLayout(receiveBody, 1);
+    StartupTiming::mark("after_receive_tools");
 
     m_searchBar = new QFrame(receiveFrame);
+    StartupTiming::mark("before_search_metrics");
     m_searchBar->setObjectName("searchBar");
     auto *searchLayout = new QHBoxLayout(m_searchBar);
     // 对齐 python receive_panel：行 margin 0 / 顶部 5px、spacing 4
@@ -1011,6 +1060,7 @@ void MainWindow::buildUi()
     // python search_h = int(1.8 * QFontMetrics(显示字体 11pt).lineSpacing())，色块 = search_h * 0.9
     const int searchHeight = searchControlHeight();
     const int searchSwatchSize = searchSwatchSide();
+    StartupTiming::mark("after_search_metrics");
     // 检索色块：点击选择高亮颜色（python _search_color_btn，位于整行最左）
     m_searchColorButton = new QPushButton(m_searchBar);
     m_searchColorButton->setObjectName("searchColorButton");
@@ -1033,6 +1083,7 @@ void MainWindow::buildUi()
     m_searchInput->setPlaceholderText(QStringLiteral("检索接收区文本…"));
     m_searchInput->setClearButtonEnabled(true);
     searchLayout->addWidget(m_searchCombo, 4);
+    StartupTiming::mark("after_search_combo");
 
     auto *searchPreviousButton = createToolButton(m_searchBar, ":/icons/search-prev.png", QString(),
                                                   QStringLiteral("上一条匹配"));
@@ -1065,10 +1116,12 @@ void MainWindow::buildUi()
     m_searchCountLabel->setFixedWidth(92);
     m_searchCountLabel->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
     searchLayout->addWidget(m_searchCountLabel);
+    StartupTiming::mark("after_search_tools");
     m_searchBar->hide();
     receiveLayout->addWidget(m_searchBar);
     leftLayout->addWidget(receiveFrame, 1);
 
+    StartupTiming::mark("before_send_panel");
     auto *sendPanel = new QFrame(leftPanel);
     sendPanel->setObjectName("workPanel");
     auto *sendPanelLayout = new QVBoxLayout(sendPanel);
@@ -1078,6 +1131,7 @@ void MainWindow::buildUi()
     auto *sendBody = new QHBoxLayout;
     sendBody->setSpacing(6);
     m_sendInput = new SendInputEdit(sendPanel);
+    StartupTiming::mark("after_send_input");
     // 回车直接发送，避免用户按回车把换行写进 payload（bootrom 的 x 命令会因此失效）
     m_sendInput->setSendHandler([this]() { sendCurrent(); });
     m_sendInput->setHistoryHandler([this](bool up) { return cycleSendHistory(up); });
@@ -1145,6 +1199,7 @@ void MainWindow::buildUi()
     leftLayout->addWidget(sendPanel);
 
     // 悬浮在发送输入框右下角的「发送: N Byte」计数与「选中: N Byte」
+    StartupTiming::mark("after_send_panel");
     m_txBytesLabel = new QLabel(m_sendInput);
     m_txBytesLabel->setObjectName("txBytesLabel");
     m_txBytesLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -1175,10 +1230,13 @@ void MainWindow::buildUi()
     m_clearHistoryButton->raise();
     clearSendHistoryButton->setDoubleClickHandler([this]() { clearSendHistory(); });
 
+    StartupTiming::mark("before_command_panel");
     m_commandPanel = new ExtCommandPanel(&m_config, content);
+    StartupTiming::mark("after_command_panel");
     m_commandPanel->setObjectName("commandPanel");
     m_xmodemSession = new XmodemSession(&m_serial, this);
     m_xmodemDialog = new XmodemDialog(&m_config, this);
+    StartupTiming::mark("after_xmodem_dialog");
     m_xmodemDialog->setObjectName("xmodemDialog");
     m_splitter = new QSplitter(Qt::Horizontal, content);
     m_splitter->addWidget(leftPanel);
@@ -1605,7 +1663,10 @@ void MainWindow::buildUi()
         m_config.setValue("font_size", pointSize);
         applyDisplayFont(pointSize);
     });
+    StartupTiming::mark("before_build_menus");
     buildMenus();
+    StartupTiming::mark("after_build_menus");
+    StartupTiming::mark("buildui_end");
 }
 
 void MainWindow::buildMenus()
@@ -2271,6 +2332,7 @@ void MainWindow::onAbout()
 
 void MainWindow::applyTheme()
 {
+    StartupTiming::mark("apply_theme_enter");
     // 与 python 版 utils/theme.py 一致：Fusion + 深色 QPalette.
     // QSS 覆盖不到的原生部件（下拉弹窗容器、滚动条底）由调色板绘制，
     // 缺深色调色板会漏出浅色白边。
@@ -2474,7 +2536,9 @@ void MainWindow::applyTheme()
     )");
     styleSheet.replace(QStringLiteral("__UI_FONT_SIZE__"), QString::number(UiFontSizePt));
     styleSheet.replace(QStringLiteral("__DISPLAY_FONT_SIZE__"), QString::number(m_fontSizeSpin->value()));
+    StartupTiming::mark("before_set_stylesheet");
     setStyleSheet(styleSheet);
+    StartupTiming::mark("after_set_stylesheet");
     // QSS 里 QPushButton 的 min-height(20px)+padding(4px)+边框(1px) 会把控件最小高度抬到
     // 30px，覆盖 setFixedSize 设下的最小值，发送按钮因此被压成 80x30；样式生效后重新固定,
     // 保证发送按钮与间隔输入同宽对齐。
@@ -2531,10 +2595,9 @@ void MainWindow::updateToggleWidths()
 
 void MainWindow::applyDisplayFont(int pointSize)
 {
+    StartupTiming::mark("apply_display_enter");
     // 界面控件固定 UiFontSizePt（Easycom DEFAULT_UI_FONT_SIZE_PT），只有收发正文跟随「字体大小」。
     const QFont interfaceFont = makeInterfaceFont(UiFontSizePt);
-    QApplication::setFont(interfaceFont);
-    setFont(interfaceFont);
     applyTheme();
     const QFont displayFont = makeDisplayFont(pointSize);
     m_receiveView->setFont(displayFont);
@@ -2587,6 +2650,7 @@ void MainWindow::applyDisplayFont(int pointSize)
 
 void MainWindow::restoreSettings()
 {
+    StartupTiming::mark("restore_settings_enter");
     QFile historyFile(QDir(m_config.configRoot()).filePath("tx-history/history.json"));
     if (historyFile.open(QIODevice::ReadOnly)) {
         const QJsonDocument document = QJsonDocument::fromJson(historyFile.readAll());
@@ -2596,6 +2660,7 @@ void MainWindow::restoreSettings()
     }
     resize(m_config.value("window_width", 1100).toInt(),
            m_config.value("window_height", 700).toInt());
+    StartupTiming::mark("restore_after_resize");
     // 恢复上次成功打开的端口与参数（没有记录时回落到 115200 / 8N1）
     const int lastBaudrate = m_config.value("last_baudrate", 115200).toInt();
     m_baudCombo->setCurrentText(
@@ -2610,6 +2675,7 @@ void MainWindow::restoreSettings()
         m_parityCombo->setCurrentIndex(lastParityIndex);
     }
     m_pendingLastPort = m_config.value("last_port").toString();
+    StartupTiming::mark("restore_after_serial_values");
     m_timestampCheck->setChecked(m_config.value("ts_enabled", false).toBool());
     m_sendHexCheck->setChecked(m_config.value("send_hex", false).toBool());
     m_crlfCheck->setChecked(m_config.value("send_crlf").toBool());
@@ -2620,8 +2686,15 @@ void MainWindow::restoreSettings()
     m_commandCheck->setChecked(m_config.value("ext_cmd_enabled", false).toBool());
     m_terminalButton->setChecked(m_config.value("serial_mode", "normal").toString() == "terminal");
     m_titleBar->setPinned(m_config.value("window_pin_top", false).toBool());
-    m_fontSizeSpin->setValue(qBound(8, m_config.value("font_size", 11).toInt(), 48));
-    applyDisplayFont(m_fontSizeSpin->value());
+    StartupTiming::mark("restore_after_toggles");
+    const int savedFontSize = qBound(8, m_config.value("font_size", 11).toInt(), 48);
+    StartupTiming::mark("restore_before_apply_font");
+    if (m_fontSizeSpin->value() == savedFontSize) {
+        applyDisplayFont(savedFontSize);
+    } else {
+        // valueChanged 已连接到 applyDisplayFont；不要在这里重复设置整窗 QSS。
+        m_fontSizeSpin->setValue(savedFontSize);
+    }
     // 屏幕常亮：启动时按配置恢复（对齐 python 版 __init__ 的 _set_keep_awake）
     setKeepAwake(m_config.value("keep_awake", false).toBool());
     onScrollModeChanged(m_config.value("scroll_mode", "manual").toString());
