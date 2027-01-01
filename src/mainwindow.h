@@ -31,8 +31,10 @@ class QPushButton;
 class QScrollBar;
 class QSplitter;
 class QSpinBox;
+class QThreadPool;
 class QTimer;
 class QVBoxLayout;
+class KeywordConfigDialog;
 class PythonScriptDialog;
 class TerminalView;
 class WindowTitleBar;
@@ -94,6 +96,9 @@ private:
     // 对齐 python _save_window_state：最大化时保存还原态尺寸，避免下次以接近全屏打开
     void saveWindowState();
     void refreshPorts();
+    void applyPortScan(const QVector<QPair<QString, QString>> &ports);
+    bool portAvailableInCache(const QString &port) const;
+    void onSerialOpenFinished(quint64 requestId, bool ok, const QString &message);
     void togglePort();
     void openCurrentPort();
     bool openPort(const QString &portName);
@@ -103,7 +108,8 @@ private:
     QString uartHistoryFilePath() const;
     void applyPortHistory(const QString &port);
     void persistPortConfig();
-    void persistPortNote();
+    bool flushPendingPortNote();
+    bool refreshUartHistoryFromDisk();
     void onConfigChanged();
     void doReconfigure();
     void flashPortButton();
@@ -176,9 +182,9 @@ private:
 
     void scheduleSearchHistorySave();
 
-    void flushSearchHistorySave();
+    bool flushSearchHistorySave();
 
-    void saveSearchHistory() const;
+    bool saveSearchHistory() const;
 
     void commitSearchHistory();
 
@@ -192,6 +198,7 @@ private:
     // 删除一条发送历史（按内容匹配），成功则落盘；供历史菜单的逐条删除按钮使用
     bool removeSendHistoryEntry(const QJsonObject &entry);
     void saveSendHistory() const;
+    bool confirmCloseEdits();
     bool reloadSearchHistoryFromDisk();
     bool reloadSendHistoryFromDisk();
     void setupSharedDataSync();
@@ -252,7 +259,6 @@ private:
     void applyKeywordHighlight();
     QString keywordGroupsFilePath() const;
     QJsonArray loadKeywordGroups() const;
-    void saveKeywordGroups(const QJsonArray &groups) const;
     void trimReceiveBuffer();
     QString timestampColor() const;
 
@@ -320,6 +326,12 @@ private:
     int m_reconnectAttempts = 0;
     int m_reconnectScanTicks = 0;
     QString m_reconnectPort;
+    bool m_portScanInFlight = false;
+    bool m_portScanQueued = false;
+    QThreadPool *m_portScanPool = nullptr;
+    QVector<QPair<QString, QString>> m_cachedPorts;
+    bool m_asyncOpenPending = false;
+    quint64 m_asyncOpenRequestId = 0;
     int m_searchIndex = -1;
     DocumentSearch *m_search = nullptr;
     QVector<QPair<int, int>> m_searchMatches;
@@ -334,7 +346,12 @@ private:
     QString m_lastAutoLogPath;
     XmodemSession *m_xmodemSession = nullptr;
     XmodemDialog *m_xmodemDialog = nullptr;
+    KeywordConfigDialog *m_keywordDialog = nullptr;
     PythonScriptDialog *m_pythonScriptDialog = nullptr;
+    QString m_pendingPortName;
+    QString m_pendingPortNote;
+    bool m_hasPendingPortNote = false;
+    bool m_confirmingClose = false;
 
     QComboBox *m_portCombo = nullptr;
     QComboBox *m_baudCombo = nullptr;

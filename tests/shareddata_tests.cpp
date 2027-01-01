@@ -4,7 +4,9 @@
 #include "appconfig.h"
 #include "asynclogwriter.h"
 #include "commandstore.h"
+#include "keywordstore.h"
 #include "shareddata.h"
+#include "uartstore.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1720,6 +1722,140 @@ void testAsyncLogWriter()
 #endif
 }
 
+void testKeywordStore()
+{
+    QTemporaryDir dir;
+    check(dir.isValid(), QStringLiteral("KeywordStore: temporary directory"));
+    const QString path = dir.path() + QStringLiteral("/color-text/color_text.json");
+    const QJsonArray base{QJsonObject{{QStringLiteral("color"), QStringLiteral("#FF0000")},
+                                      {QStringLiteral("texts"), QJsonArray{}},
+                                      {QStringLiteral("enabled"), false}}};
+    const QJsonArray draft{QJsonObject{{QStringLiteral("color"), QStringLiteral("#FF0000")},
+                                       {QStringLiteral("texts"), QJsonArray{QStringLiteral("error")}},
+                                       {QStringLiteral("enabled"), true}}};
+    const QJsonArray newer{draft.at(0), QJsonObject{{QStringLiteral("color"), QStringLiteral("#00FF00")},
+                                                      {QStringLiteral("texts"), QJsonArray{QStringLiteral("warn")}},
+                                                      {QStringLiteral("enabled"), true}}};
+
+    // 缺失文件：按基线创建并写入草稿。
+    KeywordSaveResult result = saveKeywordGroupsChecked(path, draft, base);
+    check(result.status == KeywordSaveResult::Status::Saved,
+          QStringLiteral("KeywordStore: missing file saves draft"));
+    QJsonParseError parseError;
+    const QJsonDocument written = QJsonDocument::fromJson(readAll(path), &parseError);
+    check(parseError.error == QJsonParseError::NoError && written.array() == draft,
+          QStringLiteral("KeywordStore: saved file matches draft"));
+
+    // 其他窗口已写入不同内容：返回冲突与最新内容，不改写磁盘。
+    result = saveKeywordGroupsChecked(path, base, base);
+    check(result.status == KeywordSaveResult::Status::Conflict
+              && result.latest == draft
+              && QJsonDocument::fromJson(readAll(path)).array() == draft,
+          QStringLiteral("KeywordStore: stale base reports conflict and preserves latest"));
+
+    // 草稿与磁盘最新内容一致时不算冲突，也不需要重复写入。
+    result = saveKeywordGroupsChecked(path, draft, base);
+    check(result.status == KeywordSaveResult::Status::Saved,
+          QStringLiteral("KeywordStore: draft equal to latest is accepted"));
+
+    // 用户确认覆盖后以最新内容为新基线。
+    result = saveKeywordGroupsChecked(path, newer, draft);
+    check(result.status == KeywordSaveResult::Status::Saved
+              && QJsonDocument::fromJson(readAll(path)).array() == newer,
+          QStringLiteral("KeywordStore: confirmed overwrite saves newer draft"));
+
+    // 损坏文件先备份再按基线重建。
+    check(writeRaw(path, QByteArray("{not-json")), QStringLiteral("KeywordStore: write corrupt file"));
+    result = saveKeywordGroupsChecked(path, draft, newer);
+    check(result.status == KeywordSaveResult::Status::Saved
+              && QJsonDocument::fromJson(readAll(path)).array() == draft,
+          QStringLiteral("KeywordStore: corrupt file rebuilt after backup"));
+    const QStringList backups = QDir(QFileInfo(path).absolutePath())
+                                    .entryList({QStringLiteral("color_text.json.*.bak")}, QDir::Files);
+    check(!backups.isEmpty(), QStringLiteral("KeywordStore: corrupt file leaves .bak backup"));
+
+    // 顶层类型不是数组同样先备份再重建。
+    check(writeRaw(path, QByteArray("{\"not\":\"array\"}")),
+          QStringLiteral("KeywordStore: write wrong top-level type"));
+    result = saveKeywordGroupsChecked(path, newer, draft);
+    check(result.status == KeywordSaveResult::Status::Saved
+              && QJsonDocument::fromJson(readAll(path)).array() == newer,
+          QStringLiteral("KeywordStore: wrong top-level type replaced"));
+
+    // 锁被占用：返回 Busy，调用方保留草稿稍后重试。
+    SharedData::JsonLock held;
+    check(held.lock(path, {}), QStringLiteral("KeywordStore: hold lock for busy case"));
+    result = saveKeywordGroupsChecked(path, draft, newer);
+    check(result.status == KeywordSaveResult::Status::Busy,
+          QStringLiteral("KeywordStore: busy lock reports Busy"));
+    held.unlock();
+}
+
+void testUartStore()
+{
+    QTemporaryDir dir;
+    check(dir.isValid(), QStringLiteral("UartStore: temporary directory"));
+    const QString path = dir.path() + QStringLiteral("/uart-history/history.json");
+    QString error;
+    check(updateUartHistoryFields(path, QStringLiteral("COM7"),
+                                  QJsonObject{{QStringLiteral("note"), QStringLiteral("first")}},
+                                  &error),
+          QStringLiteral("UartStore: creates file and note"));
+    check(updateUartHistoryFields(
+              path, QStringLiteral("COM7"),
+              QJsonObject{{QStringLiteral("baudrate"), 921600},
+                          {QStringLiteral("bytesize"), 8},
+                          {QStringLiteral("stopbits"), 1.0},
+                          {QStringLiteral("parity"), QStringLiteral("N")}},
+              &error),
+          QStringLiteral("UartStore: merges config fields"));
+    QJsonObject entry;
+    check(readUartHistoryEntry(path, QStringLiteral("COM7"), &entry, &error)
+              && entry.value(QStringLiteral("note")).toString() == QStringLiteral("first")
+              && entry.value(QStringLiteral("baudrate")).toInt() == 921600
+              && entry.value(QStringLiteral("parity")).toString() == QStringLiteral("N"),
+          QStringLiteral("UartStore: note and config both preserved after partial updates"));
+
+    // 备注和参数分别写入时都必须保留另一类字段（模拟两个窗口各自修改）。
+    check(updateUartHistoryFields(path, QStringLiteral("COM7"),
+                                  QJsonObject{{QStringLiteral("note"), QStringLiteral("renamed")}},
+                                  &error),
+          QStringLiteral("UartStore: update note"));
+    check(updateUartHistoryFields(path, QStringLiteral("COM7"),
+                                  QJsonObject{{QStringLiteral("baudrate"), 1500000}},
+                                  &error),
+          QStringLiteral("UartStore: update baudrate"));
+    entry = QJsonObject();
+    check(readUartHistoryEntry(path, QStringLiteral("COM7"), &entry, &error)
+              && entry.value(QStringLiteral("note")).toString() == QStringLiteral("renamed")
+              && entry.value(QStringLiteral("baudrate")).toInt() == 1500000
+              && entry.value(QStringLiteral("bytesize")).toInt() == 8,
+          QStringLiteral("UartStore: concurrent-style partial updates merge"));
+
+    // 锁被占用时不覆盖磁盘内容。
+    SharedData::JsonLock held;
+    check(held.lock(path, {}), QStringLiteral("UartStore: hold lock"));
+    check(!updateUartHistoryFields(
+              path, QStringLiteral("COM7"),
+              QJsonObject{{QStringLiteral("note"), QStringLiteral("blocked")}}, &error),
+          QStringLiteral("UartStore: busy lock fails without writing"));
+    held.unlock();
+    entry = QJsonObject();
+    check(readUartHistoryEntry(path, QStringLiteral("COM7"), &entry, &error)
+              && entry.value(QStringLiteral("note")).toString() == QStringLiteral("renamed"),
+          QStringLiteral("UartStore: failed write leaves old note"));
+
+    // 超过 64 个端口时裁剪，避免历史无限增长。
+    for (int index = 0; index < 70; ++index) {
+        updateUartHistoryFields(path, QStringLiteral("COM%1").arg(100 + index),
+                                QJsonObject{{QStringLiteral("note"), QStringLiteral("n")}},
+                                &error);
+    }
+    const QJsonObject history = readJsonObject(path);
+    check(history.size() <= 64, QStringLiteral("UartStore: caps port history at 64 entries"));
+    check(!history.isEmpty(), QStringLiteral("UartStore: history remains readable after cap"));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1739,6 +1875,8 @@ int main(int argc, char *argv[])
     testCommandStoreGuardAndInvalid();
     testCommandStoreRowsAndMerge();
     testAsyncLogWriter();
+    testKeywordStore();
+    testUartStore();
 
     std::printf("shareddata tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

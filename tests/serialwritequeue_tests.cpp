@@ -346,6 +346,32 @@ void testControllerDestructorWithPending()
     check(timer.elapsed() < 5000, "destructor with pending async tx finishes without hanging");
 }
 
+void testAsyncOpenFailure()
+{
+    SerialController controller;
+    int completions = 0;
+    quint64 finishedId = 0;
+    bool finishedOk = true;
+    QString finishedMessage;
+    QObject::connect(&controller, &SerialController::openFinished,
+                     [&](quint64 id, bool ok, const QString &message) {
+                         ++completions;
+                         finishedId = id;
+                         finishedOk = ok;
+                         finishedMessage = message;
+                     });
+    const quint64 requestId =
+        controller.beginOpen(QStringLiteral("COM_DOES_NOT_EXIST_234"), 115200, 8,
+                             QStringLiteral("N"), QStringLiteral("1"));
+    check(requestId != 0, "async open returns a request id");
+    check(waitFor([&]() { return completions > 0; }, 3000),
+          "async open reports failure for a missing port");
+    check(completions == 1 && finishedId == requestId && !finishedOk
+              && finishedMessage.startsWith(QStringLiteral("打开失败")),
+          "async open failure carries the request id and error message");
+    check(!controller.isOpenThreadSafe(), "failed async open leaves controller closed");
+}
+
 }
 
 int main(int argc, char *argv[])
@@ -362,6 +388,7 @@ int main(int argc, char *argv[])
     testControllerNestedExclusive();
     testControllerConcurrentEnqueue();
     testControllerDestructorWithPending();
+    testAsyncOpenFailure();
     QCoreApplication::processEvents();
     std::fprintf(stderr, "[serial-tx-queue] pass=%d fail=%d\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

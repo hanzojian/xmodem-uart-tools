@@ -6,6 +6,7 @@
 #include "asynclogwriter.h"
 #include "extcommandpanel.h"
 #include "keywordconfigdialog.h"
+#include "keywordstore.h"
 #include "rxtextformat.h"
 #include "receivetextexport.h"
 #include "sendinputedit.h"
@@ -13,6 +14,7 @@
 #include "startuptiming.h"
 #include "terminalview.h"
 #include "themeddialog.h"
+#include "uartstore.h"
 #include "windowtitlebar.h"
 #include "xmodemdialog.h"
 #include "xmodemsession.h"
@@ -61,6 +63,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QRunnable>
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollBar>
@@ -80,6 +83,7 @@
 #include <QTextEdit>
 #include <QTextStream>
 #include <QTimer>
+#include <QThreadPool>
 #include <QToolButton>
 #include <QUrl>
 #include <QWidgetAction>
@@ -551,21 +555,13 @@ QJsonArray MainWindow::loadKeywordGroups() const
     return m_config.value("rx_color_groups").toJsonArray();
 }
 
-void MainWindow::saveKeywordGroups(const QJsonArray &groups) const
-{
-    const QString path = keywordGroupsFilePath();
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile file(path);
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(groups).toJson(QJsonDocument::Indented));
-        file.commit();
-    }
-}
-
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_serial(this)
 {
     StartupTiming::mark("mainwindow_ctor_enter");
+    // 端口枚举使用独立单线程池：析构前 waitForDone，保证没有扫描任务在窗口销毁后投递结果。
+    m_portScanPool = new QThreadPool(this);
+    m_portScanPool->setMaxThreadCount(1);
     m_sendHistoryNavigator.setHistory(&m_sendHistory);
     // 在创建子控件之前应用界面字体，让所有控件直接继承，避免窗口建好后再向整棵控件树传播字体。
     const QFont startupInterfaceFont = makeInterfaceFont(UiFontSizePt);
@@ -708,6 +704,8 @@ MainWindow::MainWindow(QWidget *parent)
             m_reconnectPort.clear();
         }
     });
+    connect(&m_serial, &SerialController::openFinished, this,
+            &MainWindow::onSerialOpenFinished);
     StartupTiming::mark("ctor_end");
 }
 
@@ -917,6 +915,8 @@ void MainWindow::buildUi()
     connect(m_portCombo, &QComboBox::currentTextChanged, this, [this](const QString &text) {
         const QString portToolTip = m_portCombo->currentData(Qt::ToolTipRole).toString();
         m_portCombo->setToolTip(portToolTip.isEmpty() ? text : portToolTip);
+        // 先把上一个端口尚未落盘的备注写到它自己的条目，避免延迟期间切换端口后写错对象。
+        flushPendingPortNote();
         // 对齐 python 版 _on_port_changed：切换端口时载入该端口保存的备注与参数
         applyPortHistory(text);
         onConfigChanged();
@@ -924,8 +924,11 @@ void MainWindow::buildUi()
     m_noteSaveTimer = new QTimer(this);
     m_noteSaveTimer->setSingleShot(true);
     m_noteSaveTimer->setInterval(200);
-    connect(m_noteSaveTimer, &QTimer::timeout, this, &MainWindow::persistPortNote);
+    connect(m_noteSaveTimer, &QTimer::timeout, this, [this]() { flushPendingPortNote(); });
     connect(m_noteEdit, &QLineEdit::textChanged, this, [this](const QString &) {
+        m_pendingPortName = m_portCombo->currentData().toString();
+        m_pendingPortNote = m_noteEdit->text().trimmed();
+        m_hasPendingPortNote = !m_pendingPortName.isEmpty();
         m_noteSaveTimer->start();
     });
     // 连接状态下改参数：对齐 python 版 _on_config_changed，先保存再延迟热重配
@@ -1309,7 +1312,8 @@ void MainWindow::buildUi()
     m_searchHistorySaveTimer->setObjectName("searchHistorySaveTimer");
     m_searchHistorySaveTimer->setSingleShot(true);
     m_searchHistorySaveTimer->setInterval(500);
-    connect(m_searchHistorySaveTimer, &QTimer::timeout, this, &MainWindow::flushSearchHistorySave);
+    connect(m_searchHistorySaveTimer, &QTimer::timeout, this,
+            [this]() { flushSearchHistorySave(); });
     // 检索刷新防抖：对齐 python receive_panel SEARCH_DEBOUNCE_INTERVAL_MS = 100（单次）
     m_searchRefreshTimer = new QTimer(this);
     m_searchRefreshTimer->setObjectName("searchRefreshTimer");
@@ -2204,14 +2208,21 @@ void MainWindow::onAutoSaveSettings()
 
 void MainWindow::onKeywordSettings()
 {
-    // 对齐 python _on_rx_color_hilight：弹出 KeywordConfigDialog（1～10 组，草稿式编辑），
-    // 只有「应用」才保存并刷新接收区高亮。
-    KeywordConfigDialog dialog(this, loadKeywordGroups());
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
+    // 对齐 python _on_rx_color_hilight：弹出 KeywordConfigDialog（1～10 组，草稿式编辑）。
+    // 保存函数在锁内比较磁盘最新版本：其他窗口已改动时提示是否覆盖，
+    // 文件短暂被占用时由对话框自动重试，失败则在对话框内提示并保留草稿。
+    const QString path = keywordGroupsFilePath();
+    KeywordConfigDialog dialog(
+        this, loadKeywordGroups(),
+        [path](const QJsonArray &draft, const QJsonArray &expected) {
+            return saveKeywordGroupsChecked(path, draft, expected);
+        });
+    m_keywordDialog = &dialog;
+    const int dialogResult = dialog.exec();
+    m_keywordDialog = nullptr;
+    if (dialogResult == QDialog::Accepted) {
+        applyKeywordHighlight();
     }
-    saveKeywordGroups(dialog.groups());
-    applyKeywordHighlight();
 }
 
 void MainWindow::onResetDefaults()
@@ -2705,8 +2716,73 @@ void MainWindow::restoreSettings()
     applyKeywordHighlight();
 }
 
+namespace {
+
+class PortScanRunnable final : public QRunnable
+{
+public:
+    using Callback = std::function<void(const QVector<QPair<QString, QString>> &)>;
+
+    PortScanRunnable(QObject *context, Callback callback)
+        : m_context(context), m_callback(std::move(callback))
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        QVector<QPair<QString, QString>> ports;
+        const QList<QSerialPortInfo> infos = QSerialPortInfo::availablePorts();
+        ports.reserve(infos.size());
+        for (const QSerialPortInfo &info : infos) {
+            ports.append({info.portName(), info.description()});
+        }
+        QMetaObject::invokeMethod(
+            m_context,
+            [callback = std::move(m_callback), ports = std::move(ports)]() {
+                callback(ports);
+            },
+            Qt::QueuedConnection);
+    }
+
+private:
+    QObject *m_context = nullptr;
+    Callback m_callback;
+};
+
+} // namespace
+
 void MainWindow::refreshPorts()
 {
+    // 端口枚举放到后台线程，结果回到 UI 线程后再更新下拉框。
+    if (m_portScanInFlight) {
+        m_portScanQueued = true;
+        return;
+    }
+    m_portScanInFlight = true;
+    m_portScanQueued = false;
+    m_portScanPool->start(new PortScanRunnable(
+        this, [this](const QVector<QPair<QString, QString>> &ports) { applyPortScan(ports); }));
+}
+
+bool MainWindow::portAvailableInCache(const QString &port) const
+{
+    for (const auto &entry : m_cachedPorts) {
+        if (entry.first == port) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MainWindow::applyPortScan(const QVector<QPair<QString, QString>> &ports)
+{
+    m_portScanInFlight = false;
+    m_cachedPorts = ports;
+    if (m_portScanQueued) {
+        m_portScanQueued = false;
+        QTimer::singleShot(0, this, [this]() { refreshPorts(); });
+    }
     // 与 python 版 _poll_ports 一致：列表内容未变化时只刷新端口号着色；
     // 已连接的端口也不会被列表刷新断开。
     // 对齐 python 版 _com_sort_key：按 'COM26' 中数字升序排列，避免 COM16 排在 COM3 前面
@@ -2715,17 +2791,17 @@ void MainWindow::refreshPorts()
         const int value = name.mid(3).trimmed().toInt(&ok);
         return ok ? value : 0;
     };
-    QList<QSerialPortInfo> ports = QSerialPortInfo::availablePorts();
-    std::sort(ports.begin(), ports.end(),
-              [&portNumber](const QSerialPortInfo &a, const QSerialPortInfo &b) {
-                  return portNumber(a.portName()) < portNumber(b.portName());
+    QVector<QPair<QString, QString>> sorted = ports;
+    std::sort(sorted.begin(), sorted.end(),
+              [&portNumber](const QPair<QString, QString> &a, const QPair<QString, QString> &b) {
+                  return portNumber(a.first) < portNumber(b.first);
               });
     QStringList available;
-    for (const QSerialPortInfo &info : ports) {
-        if (info.portName().compare("COM1", Qt::CaseInsensitive) == 0) {
+    for (const auto &entry : sorted) {
+        if (entry.first.compare("COM1", Qt::CaseInsensitive) == 0) {
             continue;
         }
-        available.append(info.portName());
+        available.append(entry.first);
     }
     const QString currentPort = m_portCombo->currentData().toString();
     QStringList currentItems;
@@ -2744,14 +2820,14 @@ void MainWindow::refreshPorts()
 
     const QSignalBlocker blocker(m_portCombo);
     m_portCombo->clear();
-    for (const QSerialPortInfo &info : ports) {
-        if (info.portName().compare("COM1", Qt::CaseInsensitive) == 0) {
+    for (const auto &entry : sorted) {
+        if (entry.first.compare("COM1", Qt::CaseInsensitive) == 0) {
             continue;
         }
-        const QString description = info.description().isEmpty()
-            ? info.portName()
-            : QStringLiteral("%1 - %2").arg(info.portName(), info.description());
-        m_portCombo->addItem(info.portName(), info.portName());
+        const QString description = entry.second.isEmpty()
+            ? entry.first
+            : QStringLiteral("%1 - %2").arg(entry.first, entry.second);
+        m_portCombo->addItem(entry.first, entry.first);
         m_portCombo->setItemData(m_portCombo->count() - 1, description, Qt::ToolTipRole);
     }
     if (!currentPort.isEmpty()) {
@@ -2779,12 +2855,17 @@ void MainWindow::refreshPorts()
 
 void MainWindow::refreshPortStatus()
 {
+    // 使用最近一次后台扫描的结果；若尚未有结果则触发一次扫描，避免 UI 线程阻塞枚举。
+    if (m_cachedPorts.isEmpty()) {
+        refreshPorts();
+        return;
+    }
     QStringList available;
-    for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
-        if (info.portName().compare("COM1", Qt::CaseInsensitive) == 0) {
+    for (const auto &entry : m_cachedPorts) {
+        if (entry.first.compare("COM1", Qt::CaseInsensitive) == 0) {
             continue;
         }
-        available.append(info.portName());
+        available.append(entry.first);
     }
     updatePortStatusStyle(m_portCombo->currentData().toString(), available);
 }
@@ -2815,6 +2896,14 @@ void MainWindow::togglePort()
         setReconnecting(false);
         stopAutoReconnect();
         m_openButton->setStyleSheet(QString());
+        if (m_asyncOpenPending) {
+            m_asyncOpenPending = false;
+            m_serial.cancelPendingOpen();
+            m_connectionLabel->clear();
+            m_connectionLabel->setToolTip(QString());
+            m_openButton->setText(QStringLiteral("打开串口"));
+            return;
+        }
         m_serial.close();
         return;
     }
@@ -2827,6 +2916,9 @@ void MainWindow::togglePort()
     if (!baudRateValid()) {
         m_openButton->setChecked(false);
         flashBaudInvalid();
+        return;
+    }
+    if (m_asyncOpenPending) {
         return;
     }
     openCurrentPort();
@@ -2886,29 +2978,17 @@ void MainWindow::persistPortConfig()
     if (port.isEmpty()) {
         return;
     }
-    QJsonObject history;
-    QFile file(uartHistoryFilePath());
-    if (file.open(QIODevice::ReadOnly)) {
-        history = QJsonDocument::fromJson(file.readAll()).object();
-    }
-    const QJsonObject entry{
-        {"note", m_noteEdit->text().trimmed()},
+    const QJsonObject fields{
         {"baudrate", currentBaudRate()},
         {"bytesize", m_dataBitsCombo->currentText().toInt()},
         {"stopbits", m_stopBitsCombo->currentText().toDouble()},
         {"parity", m_parityCombo->currentData().toString()},
     };
-    history.remove(port);
-    history.insert(port, entry);
-    while (history.size() > 64) {
-        history.remove(history.keys().first());
-    }
-    const QString directory = QDir(m_config.configRoot()).filePath("uart-history");
-    QDir().mkpath(directory);
-    QSaveFile out(uartHistoryFilePath());
-    if (out.open(QIODevice::WriteOnly)) {
-        out.write(QJsonDocument(history).toJson(QJsonDocument::Indented));
-        out.commit();
+    QString error;
+    if (!updateUartHistoryFields(uartHistoryFilePath(), port, fields, &error)) {
+        Diagnostics::event(QStringLiteral("WARNING"),
+                           QStringLiteral("保存串口配置失败: %1").arg(error),
+                           QStringLiteral("uart-history.save"));
     }
     // 同时记住「上次用的端口与参数」：下次启动直接回到这套配置，
     // 而不是每都次回到 115200 / 8N1 再手动挑端口。
@@ -2919,29 +2999,57 @@ void MainWindow::persistPortConfig()
     m_config.setValue("last_stopbits", m_stopBitsCombo->currentText().toDouble());
 }
 
-void MainWindow::persistPortNote()
+bool MainWindow::flushPendingPortNote()
 {
-    // 对齐 python 版 _do_save_note：仅更新备注，保留已有参数
+    if (m_noteSaveTimer != nullptr) {
+        m_noteSaveTimer->stop();
+    }
+    if (!m_hasPendingPortNote) {
+        return true;
+    }
+    if (m_pendingPortName.isEmpty()) {
+        m_hasPendingPortNote = false;
+        return true;
+    }
+    QString error;
+    if (!updateUartHistoryFields(uartHistoryFilePath(), m_pendingPortName,
+                                 QJsonObject{{QStringLiteral("note"), m_pendingPortNote}},
+                                 &error)) {
+        Diagnostics::event(QStringLiteral("WARNING"),
+                           QStringLiteral("保存串口备注失败: %1").arg(error),
+                           QStringLiteral("uart-history.note"));
+        // 短暂文件占用/锁竞争：保留待保存内容并稍后重试。
+        if (!m_confirmingClose && m_noteSaveTimer != nullptr) {
+            m_noteSaveTimer->start(250);
+        }
+        return false;
+    }
+    m_hasPendingPortNote = false;
+    return true;
+}
+
+bool MainWindow::refreshUartHistoryFromDisk()
+{
+    // 本地还有未提交的备注时保留输入；否则同步其他窗口刚保存的备注。
+    // 串口参数只在切换端口时加载，避免同步触发当前连接热重配。
+    if (m_hasPendingPortNote || (m_noteSaveTimer != nullptr && m_noteSaveTimer->isActive())) {
+        return true;
+    }
     const QString port = m_portCombo->currentData().toString();
     if (port.isEmpty()) {
-        return;
+        return true;
     }
-    QJsonObject history;
-    QFile file(uartHistoryFilePath());
-    if (file.open(QIODevice::ReadOnly)) {
-        history = QJsonDocument::fromJson(file.readAll()).object();
+    QJsonObject entry;
+    QString error;
+    if (!readUartHistoryEntry(uartHistoryFilePath(), port, &entry, &error)) {
+        return false;
     }
-    QJsonObject entry = history.value(port).toObject();
-    entry.insert("note", m_noteEdit->text().trimmed());
-    history.remove(port);
-    history.insert(port, entry);
-    const QString directory = QDir(m_config.configRoot()).filePath("uart-history");
-    QDir().mkpath(directory);
-    QSaveFile out(uartHistoryFilePath());
-    if (out.open(QIODevice::WriteOnly)) {
-        out.write(QJsonDocument(history).toJson(QJsonDocument::Indented));
-        out.commit();
+    const QString note = entry.value(QStringLiteral("note")).toString();
+    if (note != m_noteEdit->text()) {
+        const QSignalBlocker blocker(m_noteEdit);
+        m_noteEdit->setText(note);
     }
+    return true;
 }
 
 int MainWindow::currentBaudRate() const
@@ -2988,6 +3096,12 @@ void MainWindow::doReconfigure()
         m_reconfigInProgress = false;
         return;
     }
+    if (m_asyncOpenPending) {
+        // 上一次异步打开尚未完成：保留重配请求，完成后或定时器下一拍再执行。
+        m_hasPendingConfig = true;
+        m_reconfigTimer->start();
+        return;
+    }
     // 同一会话内的热重配：不触发自动重连、不结束自动保存
     m_reconfigInProgress = true;
     if (!m_serial.close()) {
@@ -3019,17 +3133,38 @@ bool MainWindow::openPort(const QString &portName)
     if (portName.isEmpty() || (m_pythonScriptDialog && m_pythonScriptDialog->isRunning())) {
         return false;
     }
-    const bool opened = m_serial.open(
+    if (m_asyncOpenPending) {
+        m_serial.cancelPendingOpen();
+        m_asyncOpenPending = false;
+    }
+    m_connectionLabel->setText(QStringLiteral("正在打开串口…"));
+    m_connectionLabel->setToolTip(QString());
+    m_asyncOpenPending = true;
+    m_asyncOpenRequestId = m_serial.beginOpen(
         portName,
         currentBaudRate(),
         m_dataBitsCombo->currentText().toInt(),
         m_parityCombo->currentData().toString(),
         m_stopBitsCombo->currentText());
-    if (opened) {
-        m_serial.setDtr(m_dtrButton->isChecked());
-        m_serial.setRts(m_rtsButton->isChecked());
+    return true;
+}
+
+void MainWindow::onSerialOpenFinished(quint64 requestId, bool ok, const QString &message)
+{
+    Q_UNUSED(message);
+    if (!m_asyncOpenPending || requestId != m_asyncOpenRequestId) {
+        return;
     }
-    return opened;
+    m_asyncOpenPending = false;
+    if (!ok) {
+        m_reconfigInProgress = false;
+        return;
+    }
+    m_serial.setDtr(m_dtrButton->isChecked());
+    m_serial.setRts(m_rtsButton->isChecked());
+    if (m_hasPendingConfig && m_openButton->isChecked() && !m_xmodemSession->isBusy()) {
+        m_reconfigTimer->start();
+    }
 }
 
 void MainWindow::setReconnecting(bool active)
@@ -3079,15 +3214,13 @@ void MainWindow::onReconnectTick()
         stopAutoReconnect();
         return;
     }
+    if (m_asyncOpenPending) {
+        return;
+    }
+    refreshPorts();
     if (m_reconnectScanning) {
         // 扫描阶段：静默检测设备是否恢复，每 10s 输出一次状态
-        bool available = false;
-        for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
-            if (info.portName() == port) {
-                available = true;
-                break;
-            }
-        }
+        const bool available = portAvailableInCache(port);
         if (!available) {
             ++m_reconnectScanTicks;
             // 对齐 python 版：扫描阶段每 10s 输出一次等待状态
@@ -4292,7 +4425,7 @@ bool MainWindow::upsertSearchHistory(const QString &text)
     return m_searchHistory != before;
 }
 
-void MainWindow::saveSearchHistory() const
+bool MainWindow::saveSearchHistory() const
 {
     const QString directory = QDir(m_config.configRoot()).filePath("search-history");
     QDir().mkpath(directory);
@@ -4303,9 +4436,9 @@ void MainWindow::saveSearchHistory() const
     const QString path = QDir(directory).filePath("history.json");
     SharedData::JsonLock lock;
     if (!lock.lock(path, {})) {
-        return;
+        return false;
     }
-    SharedData::atomicWriteJsonArray(path, array);
+    return SharedData::atomicWriteJsonArray(path, array);
 }
 
 bool MainWindow::reloadSearchHistoryFromDisk()
@@ -4361,16 +4494,16 @@ void MainWindow::scheduleSearchHistorySave()
     m_searchHistorySaveTimer->start();
 }
 
-void MainWindow::flushSearchHistorySave()
+bool MainWindow::flushSearchHistorySave()
 {
     if (!m_searchHistoryDirty) {
-        return;
+        return true;
     }
     m_searchHistoryDirty = false;
     if (upsertSearchHistory(m_searchHistoryDraft)) {
         refreshSearchComboItems();
     }
-    saveSearchHistory();
+    return saveSearchHistory();
 }
 
 void MainWindow::commitSearchHistory()
@@ -4913,6 +5046,23 @@ void MainWindow::setupSharedDataSync()
     m_sharedWatcher->addDirectory(QDir(root).filePath("tx-history"), [this]() {
         return reloadSendHistoryFromDisk();
     });
+    m_sharedWatcher->addDirectory(QDir(root).filePath("uart-history"), [this]() {
+        if (m_closing) {
+            return false;
+        }
+        return refreshUartHistoryFromDisk();
+    });
+    m_sharedWatcher->addDirectory(QDir(root).filePath("color-text"), [this]() {
+        if (m_closing) {
+            return false;
+        }
+        // 其他窗口已保存关键字配置：刷新接收区高亮；编辑窗未改动时同步其已保存基线。
+        applyKeywordHighlight();
+        if (m_keywordDialog != nullptr) {
+            m_keywordDialog->refreshSavedGroups(loadKeywordGroups());
+        }
+        return true;
+    });
     m_sharedWatcher->addDirectory(root, [this]() {
         if (m_closing || m_config.hasPendingChanges()) {
             return false;
@@ -5146,6 +5296,86 @@ QString MainWindow::currentLineEnding() const
     return m_config.value("tx_line_ending", "\r\n").toString();
 }
 
+bool MainWindow::confirmCloseEdits()
+{
+    if (m_confirmingClose) {
+        return false;
+    }
+    m_confirmingClose = true;
+    bool accepted = false;
+    bool searchHistoryFailed = false;
+    // 确认框会运行嵌套事件循环：先暂停自动重试，再显式提交，避免重试与确认并发。
+    m_config.setPersistencePaused(true);
+    if (m_commandPanel != nullptr) {
+        m_commandPanel->setPersistencePaused(true);
+    }
+    QStringList unsaved;
+    if (m_noteSaveTimer != nullptr) {
+        m_noteSaveTimer->stop();
+    }
+    if (!flushPendingPortNote()) {
+        unsaved.append(QStringLiteral("串口历史"));
+    }
+    if (m_splitterSaveTimer != nullptr && m_splitterSaveTimer->isActive()) {
+        m_splitterSaveTimer->stop();
+        saveSplitterRatio();
+    }
+    if (m_searchHistoryDirty) {
+        if (m_searchHistorySaveTimer != nullptr) {
+            m_searchHistorySaveTimer->stop();
+        }
+        if (!flushSearchHistorySave()) {
+            searchHistoryFailed = true;
+            unsaved.append(QStringLiteral("检索历史"));
+        }
+    }
+    if (!m_skipSaveOnClose) {
+        m_config.setValue(QStringLiteral("window_width"), width());
+        m_config.setValue(QStringLiteral("window_height"), height());
+    }
+    if (!m_config.flushPending(15)) {
+        unsaved.append(QStringLiteral("应用设置"));
+    }
+    if (m_commandPanel != nullptr && !m_commandPanel->flushPending()) {
+        unsaved.append(QStringLiteral("扩展命令"));
+    }
+    if (unsaved.isEmpty()) {
+        accepted = true;
+    } else {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(QStringLiteral("保存失败"));
+        box.setText(QStringLiteral("%1未能保存。要放弃未保存的修改并关闭窗口吗？")
+                        .arg(unsaved.join(QStringLiteral("、"))));
+        QPushButton *discard = box.addButton(QStringLiteral("放弃"),
+                                             QMessageBox::DestructiveRole);
+        QPushButton *cancel = box.addButton(QStringLiteral("取消"),
+                                            QMessageBox::RejectRole);
+        box.setDefaultButton(cancel);
+        box.setEscapeButton(cancel);
+        box.exec();
+        accepted = box.clickedButton() == discard;
+    }
+    m_confirmingClose = false;
+    if (!accepted) {
+        // 取消关闭：保留当前连接与定时发送，恢复自动重试。
+        m_config.setPersistencePaused(false);
+        if (m_commandPanel != nullptr) {
+            m_commandPanel->setPersistencePaused(false);
+        }
+        if (m_hasPendingPortNote && m_noteSaveTimer != nullptr) {
+            m_noteSaveTimer->start(250);
+        }
+        if (searchHistoryFailed) {
+            m_searchHistoryDirty = true;
+            if (m_searchHistorySaveTimer != nullptr) {
+                m_searchHistorySaveTimer->start();
+            }
+        }
+    }
+    return accepted;
+}
+
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (m_pythonScriptDialog && m_pythonScriptDialog->isRunning()) {
@@ -5162,6 +5392,17 @@ void MainWindow::closeEvent(QCloseEvent *event)
     // 关闭窗口时等待正在进行的接收快照写入完成，避免快照写到一半被析构。
     if (m_receiveTextExporter != nullptr && m_receiveTextExporter->isBusy()) {
         m_receiveTextExporter->waitForFinished();
+    }
+    const bool firstCloseRequest = !m_closing;
+    if (firstCloseRequest && !m_restartAfterReset && !m_skipSaveOnClose) {
+        if (!confirmCloseEdits()) {
+            event->ignore();
+            return;
+        }
+    }
+    if (m_asyncOpenPending) {
+        m_asyncOpenPending = false;
+        m_serial.cancelPendingOpen();
     }
     stopAutoSave();
     stopAutoReconnect();
@@ -5231,6 +5472,9 @@ void MainWindow::finishLifecycleTransition()
 
 MainWindow::~MainWindow()
 {
+    if (m_portScanPool != nullptr) {
+        m_portScanPool->waitForDone(5000);
+    }
     // 窗口销毁期间停止检索调度：搜索框清空/控件隐藏会同步触发 updateSearch，
     // 而那时接收区可能已在拆解，重入刷新会访问已销毁的控件。
     m_shuttingDown = true;

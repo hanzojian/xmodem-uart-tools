@@ -5,7 +5,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QSerialPort>
 #include <QThread>
 
@@ -363,11 +362,12 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
     bool ok = false;
     QString message;
     bool committed = false;
-    QSaveFile output(filePath);
+    QString openError;
+    FlashDumpFile output(filePath, startAddress, byteLength);
     if (m_controller == nullptr || !m_controller->isOpenThreadSafe()) {
         message = QStringLiteral("串口未打开");
-    } else if (!output.open(QIODevice::WriteOnly)) {
-        message = QStringLiteral("无法创建输出文件：%1").arg(output.errorString());
+    } else if (!output.open(&openError)) {
+        message = QStringLiteral("无法创建输出文件：%1").arg(openError);
     } else {
         m_totalBytes = static_cast<qint64>(byteLength);
         m_sentBytes = 0;
@@ -411,8 +411,6 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                 if (!writeData(command)) {
                     message = QStringLiteral("发送 Flash 读取命令失败");
                 } else {
-                    FlashDumpParser parser(startAddress, byteLength);
-                    QByteArray pending;
                     QString readError;
                     auto lastDataAt = std::chrono::steady_clock::now();
                     const quint64 estimatedTextBytes = ((byteLength + 15) / 16) * 59;
@@ -421,54 +419,16 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                     const auto deadline = std::chrono::steady_clock::now()
                         + std::chrono::milliseconds(qMin<quint64>(
                             estimatedMs * 3 + 60000ULL, 12ULL * 3600ULL * 1000ULL));
-                    const auto processPending = [&]() -> bool {
-                        for (;;) {
-                            int splitAt = -1;
-                            int separatorLength = 1;
-                            for (int index = 0; index < pending.size(); ++index) {
-                                const char value = pending.at(index);
-                                if (value == '\r' || value == '\n') {
-                                    splitAt = index;
-                                    if (value == '\r' && index + 1 < pending.size()
-                                        && pending.at(index + 1) == '\n') {
-                                        separatorLength = 2;
-                                    }
-                                    break;
-                                }
-                            }
-                            if (splitAt < 0) {
-                                break;
-                            }
-                            const QByteArray line = pending.left(splitAt);
-                            pending.remove(0, splitAt + separatorLength);
-                            const FlashDumpParser::ParsedLine parsed = parser.parseLine(line);
-                            if (parsed.kind == FlashDumpParser::Kind::Error) {
-                                readError = parsed.error;
-                                return false;
-                            }
-                            if (parsed.kind == FlashDumpParser::Kind::Data) {
-                                if (output.write(parsed.data) != parsed.data.size()) {
-                                    readError = QStringLiteral("写入输出文件失败：%1")
-                                                    .arg(output.errorString());
-                                    return false;
-                                }
-                                m_sentBytes = static_cast<qint64>(parser.receivedBytes());
-                                emitProgress(static_cast<int>(
-                                    parser.receivedBytes() * 100 / byteLength));
-                            }
-                        }
-                        return true;
-                    };
-                    while (!m_stop.load() && !parser.complete() && readError.isEmpty()) {
+                    while (!m_stop.load() && !output.complete() && readError.isEmpty()) {
                         const auto now = std::chrono::steady_clock::now();
                         if (now >= deadline) {
                             readError = QStringLiteral("读取超时：已收到 %1 / %2 字节")
-                                            .arg(parser.receivedBytes()).arg(byteLength);
+                                            .arg(output.receivedBytes()).arg(byteLength);
                             break;
                         }
                         if (now - lastDataAt > std::chrono::seconds(30)) {
                             readError = QStringLiteral("超过 30 秒未收到设备的 Flash 数据（已收到 %1 / %2 字节）")
-                                            .arg(parser.receivedBytes()).arg(byteLength);
+                                            .arg(output.receivedBytes()).arg(byteLength);
                             break;
                         }
                         if (m_exclusivePort->bytesAvailable() == 0) {
@@ -479,16 +439,84 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                             continue;
                         }
                         lastDataAt = std::chrono::steady_clock::now();
-                        pending.append(chunk);
-                        if (!processPending()) {
+                        const quint64 before = output.receivedBytes();
+                        if (output.feed(chunk, &readError) == FlashDumpFile::FeedResult::Error) {
                             break;
+                        }
+                        if (output.receivedBytes() != before) {
+                            m_sentBytes = static_cast<qint64>(output.receivedBytes());
+                            emitProgress(static_cast<int>(output.receivedBytes() * 100 / byteLength));
+                        }
+                    }
+                    bool crcPromptConfirmed = false;
+                    if (!m_stop.load() && readError.isEmpty() && output.complete()) {
+                        const QByteArray crcCommand = QByteArray("crc 1 ")
+                            + QByteArray::number(startAddress, 16) + ' '
+                            + QByteArray::number(static_cast<qulonglong>(byteLength)) + "\r\n";
+                        m_exclusivePort->clear(QSerialPort::Input);
+                        m_prefetched.clear();
+                        m_receivedQueue.clear();
+                        emit logMessage(QStringLiteral("[Flash] 发送设备 CRC 校验：%1")
+                                            .arg(QString::fromLatin1(crcCommand).trimmed()));
+                        if (!writeData(crcCommand)) {
+                            readError = QStringLiteral("发送设备 CRC 校验命令失败");
+                        } else {
+                            static const QRegularExpression crcPattern(
+                                QStringLiteral("CRC32\\s*=\\s*0x([0-9A-Fa-f]{8})"));
+                            QByteArray feedback;
+                            QRegularExpressionMatch match;
+                            const auto crcDeadline = std::chrono::steady_clock::now()
+                                + std::chrono::seconds(20);
+                            while (!m_stop.load() && std::chrono::steady_clock::now() < crcDeadline
+                                   && !match.hasMatch()) {
+                                if (m_exclusivePort->bytesAvailable() == 0) {
+                                    m_exclusivePort->waitForReadyRead(50);
+                                }
+                                const QByteArray chunk = m_exclusivePort->readAll();
+                                if (chunk.isEmpty()) {
+                                    continue;
+                                }
+                                feedback.append(chunk);
+                                if (feedback.size() > 4096) {
+                                    feedback = feedback.right(4096);
+                                }
+                                match = crcPattern.match(QString::fromLatin1(feedback));
+                            }
+                            crcPromptConfirmed = hasBootCliPrompt(feedback);
+                            if (!match.hasMatch()) {
+                                readError = m_stop.load()
+                                    ? QStringLiteral("用户终止设备 CRC 校验")
+                                    : QStringLiteral("设备 CRC 校验失败：未收到 CRC32 回显");
+                            } else {
+                                bool deviceOk = false;
+                                const quint32 deviceCrc = match.captured(1).toUInt(&deviceOk, 16);
+                                const quint32 localCrc = output.crc32();
+                                emit logMessage(QStringLiteral(
+                                    "[Flash] CRC32 校验：设备 0x%1，本地 0x%2")
+                                    .arg(deviceCrc, 8, 16, QLatin1Char('0'))
+                                    .arg(localCrc, 8, 16, QLatin1Char('0')).toUpper());
+                                if (!deviceOk || deviceCrc != localCrc) {
+                                    readError = QStringLiteral(
+                                        "Flash CRC32 校验不一致：设备 0x%1，本地 0x%2")
+                                        .arg(deviceCrc, 8, 16, QLatin1Char('0'))
+                                        .arg(localCrc, 8, 16, QLatin1Char('0')).toUpper();
+                                }
+                            }
+                        }
+                    }
+                    if (output.complete() && !crcPromptConfirmed && !m_stop.load()) {
+                        // CRC 回显常在同一块里把最后的 Boot > 一起读走；若尚未确认提示符，
+                        // 主动发一次回车重新取得 Boot >，避免高速恢复时白等 3 秒超时。
+                        if (writeData("\r\n")) {
+                            crcPromptConfirmed = waitForBootPrompt(1000);
                         }
                     }
                     QString baudWarning;
                     if (m_aicFastBaudActive) {
                         const bool transferSucceeded =
-                            !m_stop.load() && readError.isEmpty() && parser.complete();
-                        if (!restoreAicFastBaud(transferSucceeded, aicFastBaudRate)) {
+                            !m_stop.load() && readError.isEmpty() && output.complete();
+                        if (!restoreAicFastBaud(transferSucceeded, aicFastBaudRate,
+                                                crcPromptConfirmed)) {
                             if (m_controller->settings().baudRate != m_baudRateBeforeBurn) {
                                 m_controller->setBaudRate(m_baudRateBeforeBurn);
                             }
@@ -496,24 +524,66 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                             baudWarning = QStringLiteral(
                                 "；警告：AIC 高速恢复未确认，设备端可能仍为高速，请检查或复位");
                             emit logMessage(QStringLiteral("[Flash] %1").arg(baudWarning));
+                        } else {
+                            // 切速命令的回显可能在高/低波特率交界处留下杂乱字节；先丢弃，
+                            // 再在 921600 下主动发回车确认设备真的回到 Boot >，不要把这些
+                            // 内部恢复指令和乱码留给后台接收区/日志。
+                            const auto drainDeadline = std::chrono::steady_clock::now()
+                                + std::chrono::milliseconds(100);
+                            while (std::chrono::steady_clock::now() < drainDeadline) {
+                                if (m_exclusivePort->bytesAvailable() == 0) {
+                                    m_exclusivePort->waitForReadyRead(10);
+                                }
+                                m_exclusivePort->readAll();
+                            }
+                            m_exclusivePort->clear(QSerialPort::Input);
+                            bool normalBaudConfirmed = false;
+                            if (writeData("\r\n", true)) {
+                                QByteArray probe;
+                                const auto probeDeadline = std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds(1500);
+                                while (std::chrono::steady_clock::now() < probeDeadline
+                                       && !hasBootCliPrompt(probe)) {
+                                    if (m_exclusivePort->bytesAvailable() == 0) {
+                                        m_exclusivePort->waitForReadyRead(30);
+                                    }
+                                    probe.append(m_exclusivePort->readAll());
+                                    if (probe.size() > 1024) {
+                                        probe = probe.right(1024);
+                                    }
+                                }
+                                normalBaudConfirmed = hasBootCliPrompt(probe);
+                            }
+                            m_exclusivePort->clear(QSerialPort::Input);
+                            m_prefetched.clear();
+                            m_receivedQueue.clear();
+                            if (!normalBaudConfirmed) {
+                                baudWarning = QStringLiteral(
+                                    "；警告：主机已切回 921600，但未确认设备在该波特率响应 Boot >，请检查或复位");
+                                emit logMessage(QStringLiteral("[Flash] %1").arg(baudWarning));
+                            } else {
+                                emit logMessage(QStringLiteral(
+                                    "[Flash] 已在 921600 确认设备 Boot >，后台接收已恢复"));
+                            }
                         }
                     }
-                    if (!m_stop.load() && readError.isEmpty() && parser.complete()) {
-                        if (output.commit()) {
+                    if (!m_stop.load() && readError.isEmpty() && output.complete()) {
+                        QString commitError;
+                        if (output.commit(&commitError)) {
                             committed = true;
                             ok = true;
                             emitProgress(100);
                             message = QStringLiteral("Flash 导出完成：%1 字节%2")
                                           .arg(byteLength).arg(baudWarning);
                         } else {
-                            message = QStringLiteral("保存 Flash 文件失败：%1").arg(output.errorString());
+                            message = QStringLiteral("保存 Flash 文件失败：%1").arg(commitError);
                         }
                     } else if (readError.isEmpty()) {
                         readError = m_stop.load()
                             ? QStringLiteral("用户终止读取（已收到 %1 / %2 字节）")
-                                  .arg(parser.receivedBytes()).arg(byteLength)
+                                  .arg(output.receivedBytes()).arg(byteLength)
                             : QStringLiteral("未收到完整 Flash 数据（%1 / %2 字节）")
-                                  .arg(parser.receivedBytes()).arg(byteLength);
+                                  .arg(output.receivedBytes()).arg(byteLength);
                     }
                     if (message.isEmpty() && !readError.isEmpty()) {
                         message = readError + baudWarning;
@@ -524,7 +594,7 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
             m_exclusivePort = nullptr;
         });
         if (!committed) {
-            output.cancelWriting();
+            output.cancel();
         }
         m_controller->setReadPaused(false);
         if (!ok) {
@@ -1032,12 +1102,13 @@ XmodemSession::FastBaudResult XmodemSession::enableAicFastBaud(qint32 fastBaudRa
     return FastBaudResult::Active;
 }
 
-bool XmodemSession::restoreAicFastBaud(bool transferSucceeded, qint32 fastBaudRate)
+bool XmodemSession::restoreAicFastBaud(bool transferSucceeded, qint32 fastBaudRate,
+                                       bool promptConfirmed)
 {
     if (!m_aicFastBaudActive) {
         return true;
     }
-    if (!waitForBootPrompt(AicBaudRecoveryMs)) {
+    if (!promptConfirmed && !waitForBootPrompt(AicBaudRecoveryMs)) {
         const QString rateText = QStringLiteral("%1 Mbps")
             .arg(fastBaudRate / 1000000.0, 0, 'f', 0);
         if (!transferSucceeded && m_controller->setBaudRate(m_baudRateBeforeBurn)) {

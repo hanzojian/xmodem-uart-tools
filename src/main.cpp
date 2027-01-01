@@ -55,6 +55,8 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
 #endif
 
 namespace {
@@ -309,9 +311,29 @@ int runSerialLoopbackTest(const QString &portName, qint32 baudRate, qsizetype by
 
 }
 
+#ifdef Q_OS_WIN
+namespace {
+
+// 对齐 easycom main.py：任务栏图标分组使用显式 AppUserModelID；
+// 启动时加载并激活一次英文（US）键盘布局，避免中文输入法直接进入串口命令输入框。
+void applyWindowsStartupDefaults()
+{
+    SetCurrentProcessExplicitAppUserModelID(L"XMODEM UART Tools");
+    const HKL englishLayout = LoadKeyboardLayoutW(L"00000409", KLF_ACTIVATE);
+    if (englishLayout != nullptr) {
+        ActivateKeyboardLayout(englishLayout, 0);
+    }
+}
+
+} // namespace
+#endif
+
 int main(int argc, char *argv[])
 {
     StartupTiming::begin();
+#ifdef Q_OS_WIN
+    applyWindowsStartupDefaults();
+#endif
     QApplication application(argc, argv);
     StartupTiming::mark("qapplication_ready");
     QApplication::setApplicationName("XMODEM UART Tools");

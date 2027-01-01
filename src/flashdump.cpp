@@ -47,6 +47,23 @@ QByteArray stripAnsi(QByteArray line)
 
 } // namespace
 
+void FlashJamCrc::update(const QByteArray &data)
+{
+    for (const char raw : data) {
+        m_crc ^= static_cast<unsigned char>(raw);
+        for (int bit = 0; bit < 8; ++bit) {
+            m_crc = (m_crc & 1u) ? ((m_crc >> 1) ^ 0xEDB88320u) : (m_crc >> 1);
+        }
+    }
+}
+
+quint32 flashJamCrc32(const QByteArray &data)
+{
+    FlashJamCrc crc;
+    crc.update(data);
+    return crc.value();
+}
+
 FlashDumpParser::FlashDumpParser(quint32 startAddress, quint64 byteLength)
     : m_startAddress(startAddress), m_length(byteLength)
 {
@@ -152,4 +169,110 @@ FlashDumpParser::ParsedLine FlashDumpParser::parseLine(QByteArray line)
     result.kind = Kind::Data;
     result.data = payload;
     return result;
+}
+
+FlashDumpFile::FlashDumpFile(const QString &filePath, quint32 startAddress, quint64 byteLength)
+    : m_file(filePath), m_parser(startAddress, byteLength)
+{
+}
+
+FlashDumpFile::~FlashDumpFile()
+{
+    if (m_opened && !m_committed) {
+        m_file.cancelWriting();
+    }
+}
+
+bool FlashDumpFile::open(QString *error)
+{
+    if (m_opened) {
+        return true;
+    }
+    if (!m_file.open(QIODevice::WriteOnly)) {
+        if (error != nullptr) {
+            *error = m_file.errorString();
+        }
+        return false;
+    }
+    m_opened = true;
+    return true;
+}
+
+FlashDumpFile::FeedResult FlashDumpFile::feed(const QByteArray &chunk, QString *error)
+{
+    if (!m_opened || m_committed || chunk.isEmpty()) {
+        if (chunk.isEmpty() && m_opened && !m_committed) {
+            return m_parser.complete() ? FeedResult::Complete : FeedResult::NeedMore;
+        }
+        if (error != nullptr) {
+            *error = QStringLiteral("Flash 输出文件未打开或已提交");
+        }
+        return FeedResult::Error;
+    }
+    m_pending.append(chunk);
+    for (;;) {
+        int splitAt = -1;
+        int separatorLength = 1;
+        for (int index = 0; index < m_pending.size(); ++index) {
+            const char value = m_pending.at(index);
+            if (value == '\r' || value == '\n') {
+                splitAt = index;
+                if (value == '\r' && index + 1 < m_pending.size()
+                    && m_pending.at(index + 1) == '\n') {
+                    separatorLength = 2;
+                }
+                break;
+            }
+        }
+        if (splitAt < 0) {
+            break;
+        }
+        const QByteArray line = m_pending.left(splitAt);
+        m_pending.remove(0, splitAt + separatorLength);
+        const FlashDumpParser::ParsedLine parsed = m_parser.parseLine(line);
+        if (parsed.kind == FlashDumpParser::Kind::Error) {
+            if (error != nullptr) {
+                *error = parsed.error;
+            }
+            return FeedResult::Error;
+        }
+        if (parsed.kind == FlashDumpParser::Kind::Data) {
+            m_crc.update(parsed.data);
+            if (m_file.write(parsed.data) != parsed.data.size()) {
+                if (error != nullptr) {
+                    *error = m_file.errorString();
+                }
+                return FeedResult::Error;
+            }
+        }
+    }
+    return m_parser.complete() ? FeedResult::Complete : FeedResult::NeedMore;
+}
+
+bool FlashDumpFile::commit(QString *error)
+{
+    if (!m_opened || m_committed) {
+        return false;
+    }
+    if (!m_parser.complete()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Flash 数据尚未收齐，不能提交");
+        }
+        return false;
+    }
+    if (!m_file.commit()) {
+        if (error != nullptr) {
+            *error = m_file.errorString();
+        }
+        return false;
+    }
+    m_committed = true;
+    return true;
+}
+
+void FlashDumpFile::cancel()
+{
+    if (m_opened && !m_committed) {
+        m_file.cancelWriting();
+    }
 }

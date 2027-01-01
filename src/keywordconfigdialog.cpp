@@ -1,6 +1,7 @@
 #include "keywordconfigdialog.h"
 #include "sendinputedit.h"
 
+#include <QApplication>
 #include <QColorDialog>
 #include <QDialog>
 #include <QFrame>
@@ -10,6 +11,7 @@
 #include <QJsonValue>
 #include <QLabel>
 #include <QLayout>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -307,8 +309,10 @@ private:
     QPlainTextEdit *m_edit = nullptr;
 };
 
-KeywordConfigDialog::KeywordConfigDialog(QWidget *parent, const QJsonArray &groups)
+KeywordConfigDialog::KeywordConfigDialog(QWidget *parent, const QJsonArray &groups,
+                                         SaveFunction save)
     : ThemedDialog(parent, QStringLiteral("关键字配置"))
+    , m_save(std::move(save))
 {
     setFixedSize(DialogWidth, DialogHeight);
     m_scroll = new QScrollArea(this);
@@ -337,36 +341,20 @@ KeywordConfigDialog::KeywordConfigDialog(QWidget *parent, const QJsonArray &grou
     row->addWidget(cancelButton);
     m_applyButton = new QPushButton(QStringLiteral("应用"), this);
     m_applyButton->setAutoDefault(false);
-    connect(m_applyButton, &QPushButton::clicked, this, &QDialog::accept);
+    connect(m_applyButton, &QPushButton::clicked, this, &KeywordConfigDialog::accept);
     row->addWidget(m_applyButton);
     contentLayout()->addLayout(row);
 
-    if (groups.isEmpty()) {
-        for (int index = 0; index < DefaultGroups; ++index) {
-            QJsonObject group;
-            group.insert(QStringLiteral("color"), rxColorDefaultColor(index));
-            group.insert(QStringLiteral("texts"), QJsonArray());
-            group.insert(QStringLiteral("case_sensitive"), false);
-            group.insert(QStringLiteral("whole_word"), false);
-            group.insert(QStringLiteral("enabled"), false);
-            appendGroup(group);
-        }
-    } else {
-        for (const QJsonValue &value : groups) {
-            if (value.isObject()) {
-                appendGroup(value.toObject());
-            }
-        }
-        if (m_groups.isEmpty()) {
-            for (int index = 0; index < DefaultGroups; ++index) {
-                QJsonObject group;
-                group.insert(QStringLiteral("color"), rxColorDefaultColor(index));
-                group.insert(QStringLiteral("texts"), QJsonArray());
-                group.insert(QStringLiteral("enabled"), false);
-                appendGroup(group);
-            }
-        }
-    }
+    m_saveRetry = new QTimer(this);
+    m_saveRetry->setSingleShot(true);
+    m_saveRetry->setInterval(50);
+    connect(m_saveRetry, &QTimer::timeout, this, &KeywordConfigDialog::trySave);
+
+    loadGroups(groups);
+    // m_original 保留磁盘上的原始基线用于冲突判断；m_baselineDisplay 记录界面规范化后的
+    // 显示内容用于判断用户是否改动。旧配置可能缺少某些字段，或文件尚不存在时显示默认 3 组。
+    m_original = groups;
+    m_baselineDisplay = this->groups();
     connect(m_addButton, &QPushButton::clicked, this, [this]() {
         if (m_groups.size() >= MaxGroups) {
             return;
@@ -384,6 +372,135 @@ KeywordConfigDialog::KeywordConfigDialog(QWidget *parent, const QJsonArray &grou
         QTimer::singleShot(0, this, &KeywordConfigDialog::ensureAddVisible);
     });
     updateButtons();
+}
+
+void KeywordConfigDialog::loadGroups(const QJsonArray &groups)
+{
+    for (GroupBox *group : m_groups) {
+        if (group == nullptr) {
+            continue;
+        }
+        m_groupLayout->removeWidget(group);
+        group->hide();
+        group->deleteLater();
+    }
+    m_groups.clear();
+    for (const QJsonValue &value : groups) {
+        if (value.isObject()) {
+            appendGroup(value.toObject());
+        }
+    }
+    if (m_groups.isEmpty()) {
+        for (int index = 0; index < DefaultGroups; ++index) {
+            QJsonObject group;
+            group.insert(QStringLiteral("color"), rxColorDefaultColor(index));
+            group.insert(QStringLiteral("texts"), QJsonArray());
+            group.insert(QStringLiteral("case_sensitive"), false);
+            group.insert(QStringLiteral("whole_word"), false);
+            group.insert(QStringLiteral("enabled"), false);
+            appendGroup(group);
+        }
+    }
+    updateButtons();
+}
+
+void KeywordConfigDialog::accept()
+{
+    if (m_hasDraft) {
+        return;
+    }
+    const QJsonArray next = groups();
+    if (!m_save || next == m_baselineDisplay) {
+        m_original = next;
+        m_baselineDisplay = next;
+        QDialog::accept();
+        return;
+    }
+    m_draft = next;
+    m_expected = m_original;
+    m_saveRetriesLeft = 5;
+    m_hasDraft = true;
+    if (m_scroll != nullptr) {
+        m_scroll->setEnabled(false);
+    }
+    if (m_applyButton != nullptr) {
+        m_applyButton->setEnabled(false);
+    }
+    trySave();
+}
+
+void KeywordConfigDialog::trySave()
+{
+    if (!m_hasDraft || !m_save) {
+        return;
+    }
+    const KeywordSaveResult result = m_save(m_draft, m_expected);
+    if (result.status == KeywordSaveResult::Status::Saved) {
+        m_original = m_draft;
+        m_baselineDisplay = m_draft;
+        finishSave();
+        QDialog::accept();
+        return;
+    }
+    if (result.status == KeywordSaveResult::Status::Conflict) {
+        // 只授权覆盖提问时看到的最新版本；确认期间若再次更新会重新触发冲突提示。
+        m_expected = result.latest;
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(QStringLiteral("关键字配置已更新"));
+        box.setText(QStringLiteral("其他窗口已修改关键字配置。要用当前草稿覆盖最新的全部分组吗？"));
+        QPushButton *overwrite = box.addButton(QStringLiteral("覆盖"), QMessageBox::AcceptRole);
+        QPushButton *cancel = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        box.setDefaultButton(cancel);
+        box.setEscapeButton(cancel);
+        box.exec();
+        if (box.clickedButton() != overwrite || !m_hasDraft) {
+            finishSave();
+            return;
+        }
+        trySave();
+        return;
+    }
+    if (result.status == KeywordSaveResult::Status::Busy && m_saveRetriesLeft > 0) {
+        --m_saveRetriesLeft;
+        m_saveRetry->start();
+        return;
+    }
+    finishSave();
+    QMessageBox::warning(this, QStringLiteral("关键字配置保存失败"),
+                         result.error.isEmpty()
+                             ? QStringLiteral("无法保存关键字配置，请检查目录权限或文件占用")
+                             : result.error);
+}
+
+void KeywordConfigDialog::finishSave()
+{
+    if (m_saveRetry != nullptr) {
+        m_saveRetry->stop();
+    }
+    m_hasDraft = false;
+    m_draft = QJsonArray();
+    if (m_scroll != nullptr) {
+        m_scroll->setEnabled(true);
+    }
+    if (m_applyButton != nullptr) {
+        m_applyButton->setEnabled(true);
+    }
+    updateButtons();
+}
+
+void KeywordConfigDialog::refreshSavedGroups(const QJsonArray &groups)
+{
+    // 只刷新没有本地修改的编辑窗；子编辑器或选色器打开时不重建控件。
+    if (m_hasDraft || !isVisible() || QApplication::activeModalWidget() != this) {
+        return;
+    }
+    if (this->groups() != m_baselineDisplay) {
+        return;
+    }
+    loadGroups(groups);
+    m_original = groups;
+    m_baselineDisplay = this->groups();
 }
 
 void KeywordConfigDialog::appendGroup(const QJsonObject &group)

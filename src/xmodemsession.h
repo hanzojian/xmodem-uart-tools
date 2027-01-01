@@ -55,7 +55,8 @@ private:
     bool waitForXmodemReady(quint32 startAddress, quint32 eraseLength,
                             bool useAicFastBaud, qint32 aicFastBaudRate);
     FastBaudResult enableAicFastBaud(qint32 aicFastBaudRate);
-    bool restoreAicFastBaud(bool transferSucceeded, qint32 fastBaudRate);
+    bool restoreAicFastBaud(bool transferSucceeded, qint32 fastBaudRate,
+                            bool promptConfirmed = false);
     bool waitForBootPrompt(int timeoutMs);
     bool sendXmodem(const QString &filePath, bool transferOnly = false);
     // 只在「直接传输」入口清理上一轮残留，避免影响烧录流程的原行为

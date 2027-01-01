@@ -79,6 +79,7 @@ SerialController::~SerialController()
 {
     m_txShuttingDown.store(true);
     m_open.store(false);
+    m_openRequestId.fetch_add(1);
     {
         const std::lock_guard<std::mutex> lock(m_txMutex);
         if (m_txQueue != nullptr) {
@@ -147,8 +148,70 @@ bool SerialController::open(const QString &portName, qint32 baudRate, int dataBi
     return true;
 }
 
+quint64 SerialController::beginOpen(const QString &portName, qint32 baudRate, int dataBits,
+                                    const QString &parity, const QString &stopBits)
+{
+    // 先取消并关闭旧连接；close() 会递增请求编号，使尚未执行的异步打开失效。
+    close();
+    Settings openingSettings = settings();
+    openingSettings.portName = portName;
+    openingSettings.baudRate = baudRate;
+    openingSettings.dataBits = dataBits;
+    openingSettings.parity = parity;
+    openingSettings.stopBits = stopBits;
+    {
+        const std::lock_guard<std::mutex> lock(m_settingsMutex);
+        m_settings = openingSettings;
+    }
+    const quint64 requestId = m_openRequestId.fetch_add(1) + 1;
+    QMetaObject::invokeMethod(m_port, [this, requestId, openingSettings]() {
+        if (m_openRequestId.load() != requestId) {
+            return;
+        }
+        m_port->setPortName(openingSettings.portName);
+        m_port->setBaudRate(openingSettings.baudRate);
+        m_port->setDataBits(toDataBits(openingSettings.dataBits));
+        m_port->setParity(toParity(openingSettings.parity));
+        m_port->setStopBits(toStopBits(openingSettings.stopBits));
+        m_port->setFlowControl(QSerialPort::NoFlowControl);
+        const bool opened = m_port->open(QIODevice::ReadWrite);
+        QString error;
+        if (!opened) {
+            error = m_port->errorString();
+        }
+        if (m_openRequestId.load() != requestId) {
+            // 打开期间收到关闭/取消/新请求：迟到的句柄直接释放，不再上报界面。
+            if (opened) {
+                m_port->close();
+            }
+            return;
+        }
+        if (!opened) {
+            m_open.store(false);
+            m_secondsPerByte.store(0.0);
+            const QString message = QStringLiteral("打开失败: ") + error;
+            emit stateChanged(false, message);
+            emit openFinished(requestId, false, message);
+            return;
+        }
+        m_open.store(true);
+        m_secondsPerByte.store(secondsPerByteFor(openingSettings));
+        emit stateChanged(true, QStringLiteral("已连接"));
+        emit openFinished(requestId, true, QStringLiteral("已连接"));
+    }, Qt::QueuedConnection);
+    return requestId;
+}
+
+void SerialController::cancelPendingOpen()
+{
+    // 仅让未完成的异步打开失效；若它已经在 I/O 线程打开成功会在回调内自行关闭。
+    m_openRequestId.fetch_add(1);
+}
+
 bool SerialController::close()
 {
+    // 使正在排队/执行的异步打开失效，避免它在本函数返回后覆盖关闭状态。
+    m_openRequestId.fetch_add(1);
     if (m_port == nullptr) {
         return true;
     }

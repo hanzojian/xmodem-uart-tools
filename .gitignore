@@ -1,6 +1,7 @@
 /build*/
 /dist/
 /release/
+/logs/
 auto-gen/
 .venv/
 __pycache__/

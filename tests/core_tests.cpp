@@ -1343,6 +1343,10 @@ int main(int argc, char *argv[])
     }
     {
         // r.b 文本转储解析：命令回显/提示符忽略，地址连续才写入；损坏/缺行必须报错。
+        if (!check(flashJamCrc32(QByteArray("123456789")) == 0x340BC6D9u,
+                   "JAMCRC implementation failed standard check vector")) {
+            return 1;
+        }
         FlashDumpParser parser(0x08000000u, 32);
         if (!check(parser.parseLine(QByteArray("r.b 8000000 4194304")).kind
                        == FlashDumpParser::Kind::Ignored,
@@ -1413,6 +1417,95 @@ int main(int argc, char *argv[])
                            == FlashDumpParser::Kind::Data
                        && partial.complete(),
                    "flash parser did not accept shorter contiguous lines")) {
+            return 1;
+        }
+    }
+    {
+        // 模拟设备完整输出 4 MiB 文本转储：首行粘 Boot >，任意 4093 字节串口分片，
+        // 经过与正式导出相同的 FlashDumpFile 解析/写入路径，逐字节核对生成的 bin。
+        QTemporaryDir directory;
+        if (!check(directory.isValid(), "flash e2e temp directory")) {
+            return 1;
+        }
+        const QString path = directory.filePath(QStringLiteral("flash.bin"));
+        constexpr quint32 Start = 0x08000000u;
+        constexpr quint64 Length = 4194304ULL;
+        FlashDumpFile dump(path, Start, Length);
+        QString error;
+        if (!check(dump.open(&error), "flash e2e output file open")) {
+            return 1;
+        }
+        QByteArray expected;
+        expected.reserve(static_cast<qsizetype>(Length));
+        QByteArray text;
+        bool feedFailed = false;
+        const auto feedPiece = [&](const QByteArray &piece) {
+            if (feedFailed) {
+                return;
+            }
+            if (dump.feed(piece, &error) == FlashDumpFile::FeedResult::Error) {
+                feedFailed = true;
+            }
+        };
+        for (quint32 offset = 0; offset < Length; offset += 16) {
+            QByteArray line;
+            if (offset == 0) {
+                line.append("Boot >");
+            }
+            line.append(QByteArray::number(Start + offset, 16).rightJustified(8, '0').toUpper());
+            line.append(": ");
+            for (int dataIndex = 0; dataIndex < 16; ++dataIndex) {
+                const char value = static_cast<char>((offset + dataIndex) * 73 + 19);
+                expected.append(value);
+                line.append(QByteArray::number(static_cast<unsigned char>(value), 16)
+                                .rightJustified(2, '0').toUpper());
+                line.append(dataIndex == 15 ? "\r\n" : " ");
+            }
+            text.append(line);
+            while (text.size() >= 4093) {
+                feedPiece(text.left(4093));
+                text.remove(0, 4093);
+            }
+        }
+        text.append("Boot >\r\n");
+        while (!text.isEmpty()) {
+            const int take = qMin(4093, text.size());
+            feedPiece(text.left(take));
+            text.remove(0, take);
+        }
+        const bool committed = !feedFailed && dump.complete()
+            && dump.receivedBytes() == Length && dump.commit(&error);
+        if (!check(committed, "flash e2e 4 MiB chunked dump failed")) {
+            std::fprintf(stderr, "feedFailed=%d complete=%d received=%llu error=%s\n",
+                         int(feedFailed), int(dump.complete()),
+                         static_cast<unsigned long long>(dump.receivedBytes()),
+                         error.toUtf8().constData());
+            return 1;
+        }
+        QFile result(path);
+        if (!check(result.open(QIODevice::ReadOnly) && result.size() == static_cast<qint64>(Length)
+                       && result.readAll() == expected
+                       && dump.crc32() == flashJamCrc32(expected),
+                   "flash e2e 4 MiB bin differs from injected bytes")) {
+            return 1;
+        }
+        // 未收齐/取消时不能覆盖已有文件。
+        const QString existing = directory.filePath(QStringLiteral("existing.bin"));
+        {
+            QFile old(existing);
+            if (!check(old.open(QIODevice::WriteOnly) && old.write("keep-me") == 7, "flash cancel fixture")) {
+                return 1;
+            }
+        }
+        FlashDumpFile cancelled(existing, Start, Length);
+        if (!check(cancelled.open(&error), "flash cancel output open")) {
+            return 1;
+        }
+        cancelled.feed(QByteArray("Boot >08000000: 00 11 22 33\r\n"), &error);
+        cancelled.cancel();
+        QFile old(existing);
+        if (!check(old.open(QIODevice::ReadOnly) && old.readAll() == QByteArray("keep-me"),
+                   "cancelled flash export overwrote existing file")) {
             return 1;
         }
     }

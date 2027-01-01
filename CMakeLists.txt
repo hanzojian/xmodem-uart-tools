@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(XmodemUartTools VERSION 0.2.29 LANGUAGES CXX)
+project(XmodemUartTools VERSION 0.2.34 LANGUAGES CXX)
 
 include(CTest)
 
@@ -42,6 +42,8 @@ set(UART_TOOL_SOURCES
     src/keywordconfigdialog.h
     src/keywordhighlighter.cpp
     src/keywordhighlighter.h
+    src/keywordstore.cpp
+    src/keywordstore.h
     src/mainwindow.cpp
     src/mainwindow.h
     src/resources.qrc
@@ -61,6 +63,8 @@ set(UART_TOOL_SOURCES
     src/terminalview.h
     src/themeddialog.cpp
     src/themeddialog.h
+    src/uartstore.cpp
+    src/uartstore.h
     src/windowtitlebar.cpp
     src/windowtitlebar.h
     src/xmodemdialog.cpp
@@ -147,7 +151,9 @@ if(BUILD_TESTING)
         src/appconfig.cpp src/appconfig.h
         src/asynclogwriter.cpp src/asynclogwriter.h
         src/commandstore.cpp src/commandstore.h
+        src/keywordstore.cpp src/keywordstore.h
         src/shareddata.cpp src/shareddata.h
+        src/uartstore.cpp src/uartstore.h
     )
     target_include_directories(uart-tool-shared-data-tests PRIVATE src)
     target_link_libraries(uart-tool-shared-data-tests PRIVATE Qt6::Core)

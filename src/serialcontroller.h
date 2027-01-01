@@ -42,6 +42,11 @@ public:
 
     bool open(const QString &portName, qint32 baudRate, int dataBits,
               const QString &parity, const QString &stopBits);
+    // 异步打开：在 I/O 线程完成配置和 open，不阻塞调用线程。
+    // 返回请求编号；close()/cancelPendingOpen() 会使更早的请求失效。
+    quint64 beginOpen(const QString &portName, qint32 baudRate, int dataBits,
+                      const QString &parity, const QString &stopBits);
+    void cancelPendingOpen();
     // 返回 true 表示句柄已关闭（对齐 python SerialWorker.close 的 bool 返回）
     bool close();
     qint64 write(const QByteArray &data);
@@ -93,6 +98,7 @@ signals:
     void receiveOverflow(quint64 droppedBytes);
     void bytesWritten(qint64 count);
     void stateChanged(bool open, const QString &message);
+    void openFinished(quint64 requestId, bool ok, const QString &message);
     void receiveQueueReady();
     // 异步队列中的一包已全部写出（在对象所在线程发出，通常是 UI 线程）。
     // bytes 为整包写入字节数；echoed 为入队时请求回显的完整数据（未请求回显时为空）；
@@ -120,6 +126,7 @@ private:
     QSerialPort *m_port = nullptr;
     SerialReceiveQueue *m_receiveQueue = nullptr;
     std::atomic_bool m_open{false};
+    std::atomic<quint64> m_openRequestId{0};
     std::atomic_bool m_loopback{false};
     QMutex m_testPeerMutex;
     QByteArray m_testPeerRx;
