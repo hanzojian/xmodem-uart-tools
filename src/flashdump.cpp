@@ -85,8 +85,9 @@ FlashDumpParser::ParsedLine FlashDumpParser::parseLine(QByteArray line)
         if (start < 0) {
             continue;
         }
-        if (start > 0 && trimmed.at(start - 1) != ' '
-            && trimmed.at(start - 1) != '\t') {
+        // 实际 BOOT 输出首行是 `Boot >08000000: ...`，提示符和地址之间没有空白；
+        // 只要前一个字符不是 HEX 数字，就可以把后 8 位识别为独立地址。
+        if (start > 0 && isHexDigit(trimmed.at(start - 1))) {
             continue;
         }
         if (!isHexText(trimmed.mid(start, 8))) {

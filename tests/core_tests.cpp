@@ -1362,6 +1362,14 @@ int main(int argc, char *argv[])
                    "flash parser missed first line glued to command echo")) {
             return 1;
         }
+        FlashDumpParser bootPromptGlued(0x08000000u, 16);
+        if (!check(bootPromptGlued.parseLine(QByteArray(
+                           "Boot >08000000: 00 00 17 00 55 07 00 08 D1 07 00 08 D3 07 00 08")).kind
+                       == FlashDumpParser::Kind::Data
+                       && bootPromptGlued.complete(),
+                   "flash parser missed first line glued directly to Boot > prompt")) {
+            return 1;
+        }
         const auto first = parser.parseLine(
             QByteArray("08000000: 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF"));
         const auto second = parser.parseLine(
