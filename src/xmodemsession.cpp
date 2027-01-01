@@ -386,6 +386,10 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                                         : QStringLiteral("无法进入 BOOT 模式");
             } else {
                 m_bootModeKnown.store(true);
+                // 清掉进入 BOOT 阶段残留的提示符/回显，避免与第一行数据粘连或被误当作转储数据。
+                m_exclusivePort->clear(QSerialPort::Input);
+                m_prefetched.clear();
+                m_receivedQueue.clear();
                 const QByteArray command = QByteArray("r.b ")
                     + QByteArray::number(startAddress, 16) + ' '
                     + QByteArray::number(static_cast<qulonglong>(byteLength)) + "\r\n";

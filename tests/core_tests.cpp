@@ -1354,6 +1354,14 @@ int main(int argc, char *argv[])
                    "flash parser accepted ANSI prompt")) {
             return 1;
         }
+        FlashDumpParser glued(0x08000000u, 16);
+        if (!check(glued.parseLine(QByteArray(
+                           "r.b 8000000 4194304 08000000: 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF")).kind
+                       == FlashDumpParser::Kind::Data
+                       && glued.complete(),
+                   "flash parser missed first line glued to command echo")) {
+            return 1;
+        }
         const auto first = parser.parseLine(
             QByteArray("08000000: 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF"));
         const auto second = parser.parseLine(

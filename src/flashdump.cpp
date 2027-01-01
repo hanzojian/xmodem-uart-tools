@@ -71,15 +71,35 @@ FlashDumpParser::ParsedLine FlashDumpParser::parseLine(QByteArray line)
     if (trimmed.isEmpty()) {
         return result;
     }
-    const int colon = trimmed.indexOf(':');
-    if (colon <= 0) {
+    // 地址通常位于行首；有些 BOOT 把命令回显和第一行数据连在同一行，
+    // 因此在行内寻找前面有空白分隔的 8 位 HEX 地址 + 冒号。
+    int colon = -1;
+    int addressStart = -1;
+    for (int candidate = trimmed.indexOf(':'); candidate >= 0;
+         candidate = trimmed.indexOf(':', candidate + 1)) {
+        int end = candidate;
+        while (end > 0 && (trimmed.at(end - 1) == ' ' || trimmed.at(end - 1) == '\t')) {
+            --end;
+        }
+        const int start = end - 8;
+        if (start < 0) {
+            continue;
+        }
+        if (start > 0 && trimmed.at(start - 1) != ' '
+            && trimmed.at(start - 1) != '\t') {
+            continue;
+        }
+        if (!isHexText(trimmed.mid(start, 8))) {
+            continue;
+        }
+        colon = candidate;
+        addressStart = start;
+        break;
+    }
+    if (colon < 0 || addressStart < 0) {
         return result;
     }
-    const QByteArray addressText = trimmed.left(colon).trimmed();
-    // 8 位以内的纯十六进制地址才可能是转储行，其它带冒号的启动文本一律忽略。
-    if (addressText.size() > 8 || !isHexText(addressText)) {
-        return result;
-    }
+    const QByteArray addressText = trimmed.mid(addressStart, 8);
     bool addressOk = false;
     const quint64 address = addressText.toULongLong(&addressOk, 16);
     if (!addressOk) {
