@@ -648,6 +648,32 @@ int runTests()
         return 1;
     }
 
+    // 半行超时必须按最后一次收到数据重新计时；持续流中不能每 100ms 把一行拆成两段。
+    {
+        clear->click();
+        QApplication::processEvents();
+        const QString fullLine = QStringLiteral("PARTIAL-") + QString(120, QLatin1Char('x'))
+            + QStringLiteral("-END");
+        const QByteArray wire = (fullLine + QStringLiteral("\r\n")).toUtf8();
+        for (int offset = 0; offset < wire.size(); offset += 16) {
+            serial->injectReceivedForTest(wire.mid(offset, 16));
+            QElapsedTimer wait;
+            wait.start();
+            while (wait.elapsed() < 50) {
+                QApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(1);
+            }
+        }
+        QApplication::processEvents();
+        const QStringList lines = view->toPlainText().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        if (!check(lines.size() == 1 && lines.first() == fullLine,
+                   "continuous partial input was split by a stale flush timer")) {
+            return 1;
+        }
+        clear->click();
+        QApplication::processEvents();
+    }
+
     // The isolated fixture has no saved send_crlf setting.
     auto *crlf = buttonWithTip(window, QStringLiteral("追加 CRLF"));
     auto *sendInput = window.findChild<QPlainTextEdit *>("sendInput");

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(XmodemUartTools VERSION 0.2.28 LANGUAGES CXX)
+project(XmodemUartTools VERSION 0.2.29 LANGUAGES CXX)
 
 include(CTest)
 

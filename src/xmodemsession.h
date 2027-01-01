@@ -23,7 +23,8 @@ public:
     bool startTransferOnly(const QString &filePath, int blockSize = 1024,
                            const QByteArray &runCommand = QByteArray());
     // 自动进入 BOOT 后发送 r.b 并解析文本 HEX 转储，完整校验通过才提交为 .bin 文件。
-    bool startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength);
+    bool startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength,
+                        bool useAicFastBaud = false, qint32 aicFastBaudRate = 4000000);
     bool startBoot();
     bool stop();
     bool isBusy() const;
@@ -45,7 +46,8 @@ private:
                  quint32 startAddress, quint32 eraseLength,
                  int blockSize, bool useAicFastBaud, qint32 aicFastBaudRate);
     void runBoot();
-    void runFlashRead(QString filePath, quint32 startAddress, quint64 byteLength);
+    void runFlashRead(QString filePath, quint32 startAddress, quint64 byteLength,
+                      bool useAicFastBaud, qint32 aicFastBaudRate);
     bool triggerBoot();
     int readPmicReg(const QByteArray &address);
     bool tryApplicationReset(bool allowed, QByteArray &feedback);

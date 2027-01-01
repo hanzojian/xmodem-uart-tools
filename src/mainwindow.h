@@ -200,7 +200,8 @@ private:
     void startXmodemBurn(const QString &filePath, quint32 startAddress, quint32 eraseLength,
                          bool useAicFastBaud, qint32 aicFastBaudRate);
     void startXmodemTransfer(const QString &filePath, quint32 startAddress);
-    void startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength);
+    void startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength,
+                        bool useAicFastBaud, qint32 aicFastBaudRate);
     void startXmodemBoot();
     void stopXmodem();
     void finishXmodem(bool ok, const QString &message);

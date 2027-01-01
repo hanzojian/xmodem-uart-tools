@@ -25,6 +25,7 @@
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QCursor>
+#include <QCryptographicHash>
 #include <QGuiApplication>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -3295,10 +3296,10 @@ void MainWindow::processReceivedBatch(const QByteArray &data,
     }
     appendReceivedLines(completeLines, timestamps);
     if (!m_receiveBuffer.isEmpty()) {
-        // 对齐 python：HEX 模式 50ms、文本模式 100ms（文本行更短，给跨包半行更长的合并窗口）
-        if (!m_partialReceiveTimer->isActive()) {
-            m_partialReceiveTimer->start(hex ? 50 : 100);
-        }
+        // 半行超时必须按“最后一次收到数据”重新计时。旧逻辑只在计时器未启动时启动，
+        // 持续高速输出时计时器不重置，会每 100ms 把正在接收的一行强行截成两行，
+        // 导致自动保存日志出现断行/续行碎片。
+        m_partialReceiveTimer->start(hex ? 50 : 100);
     } else {
         m_partialReceiveTimer->stop();
     }
@@ -5011,7 +5012,8 @@ void MainWindow::startXmodemTransfer(const QString &filePath, quint32 startAddre
     }
 }
 
-void MainWindow::startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength)
+void MainWindow::startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength,
+                                bool useAicFastBaud, qint32 aicFastBaudRate)
 {
     if (m_xmodemSession->isBusy()) {
         return;
@@ -5031,7 +5033,8 @@ void MainWindow::startFlashRead(const QString &filePath, quint32 startAddress, q
     appendXmodemLog(QStringLiteral("[Flash] 准备导出 %1 字节，输出：%2")
                         .arg(byteLength)
                         .arg(QDir::toNativeSeparators(filePath)));
-    if (!m_xmodemSession->startFlashRead(filePath, startAddress, byteLength)) {
+    if (!m_xmodemSession->startFlashRead(filePath, startAddress, byteLength,
+                                         useAicFastBaud, aicFastBaudRate)) {
         m_xmodemDialog->setBusy(false);
         m_sendButton->setEnabled(true);
         m_commandPanel->setEnabled(true);
@@ -5104,9 +5107,32 @@ void MainWindow::finishFlashRead(bool ok, const QString &message, const QString 
     m_openButton->setEnabled(true);
     const QString nativePath = QDir::toNativeSeparators(filePath);
     if (ok) {
-        appendXmodemLog(QStringLiteral("[Flash] %1：%2").arg(message, nativePath));
-        QMessageBox::information(m_xmodemDialog, QStringLiteral("Flash 导出完成"),
-                                 QStringLiteral("%1\n\n%2").arg(message, nativePath));
+        QByteArray digest;
+        QFile exported(filePath);
+        if (exported.open(QIODevice::ReadOnly)) {
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            if (hash.addData(&exported)) {
+                digest = hash.result().toHex();
+            }
+        }
+        const QString digestText = digest.isEmpty()
+            ? QStringLiteral("（无法重新读取文件计算 SHA-256）")
+            : QString::fromLatin1(digest);
+        appendXmodemLog(QStringLiteral("[Flash] %1：%2；SHA-256: %3")
+                            .arg(message, nativePath, digestText));
+        QMessageBox completed(m_xmodemDialog);
+        completed.setIcon(QMessageBox::Information);
+        completed.setWindowTitle(QStringLiteral("Flash 导出完成"));
+        completed.setText(message);
+        completed.setInformativeText(QStringLiteral("文件：%1\nSHA-256：%2").arg(nativePath, digestText));
+        completed.setTextInteractionFlags(Qt::TextSelectableByMouse);
+        QPushButton *openFolder = completed.addButton(QStringLiteral("打开所在目录"),
+                                                       QMessageBox::ActionRole);
+        completed.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
+        completed.exec();
+        if (completed.clickedButton() == openFolder) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(filePath).absolutePath()));
+        }
     } else {
         appendXmodemLog(QStringLiteral("[Flash] 导出失败：%1").arg(message));
         if (!message.contains(QStringLiteral("用户终止"))) {

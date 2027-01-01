@@ -232,7 +232,8 @@ bool XmodemSession::startBoot()
     return true;
 }
 
-bool XmodemSession::startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength)
+bool XmodemSession::startFlashRead(const QString &filePath, quint32 startAddress, quint64 byteLength,
+                                   bool useAicFastBaud, qint32 aicFastBaudRate)
 {
     if (m_busy.exchange(true)) {
         return false;
@@ -248,8 +249,8 @@ bool XmodemSession::startFlashRead(const QString &filePath, quint32 startAddress
     }
     joinFinishedThread();
     m_stop.store(false);
-    m_thread = std::thread([this, filePath, startAddress, byteLength]() {
-        runFlashRead(filePath, startAddress, byteLength);
+    m_thread = std::thread([this, filePath, startAddress, byteLength, useAicFastBaud, aicFastBaudRate]() {
+        runFlashRead(filePath, startAddress, byteLength, useAicFastBaud, aicFastBaudRate);
     });
     return true;
 }
@@ -356,7 +357,8 @@ void XmodemSession::runBoot()
     emit bootFinished(ok && !m_stop.load(), message);
 }
 
-void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64 byteLength)
+void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64 byteLength,
+                                 bool useAicFastBaud, qint32 aicFastBaudRate)
 {
     bool ok = false;
     QString message;
@@ -370,6 +372,8 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
         m_totalBytes = static_cast<qint64>(byteLength);
         m_sentBytes = 0;
         m_lastProgress = -1;
+        m_baudRateBeforeBurn = m_controller->settings().baudRate;
+        m_aicFastBaudActive = false;
         emitProgress(0);
         m_controller->setReadPaused(true);
         emit logMessage(QStringLiteral("[Flash] 已暂停后台接收，准备读取 %1 字节（起始地址 0x%2）")
@@ -390,6 +394,15 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                 m_exclusivePort->clear(QSerialPort::Input);
                 m_prefetched.clear();
                 m_receivedQueue.clear();
+                bool fastReady = true;
+                if (useAicFastBaud) {
+                    const FastBaudResult fast = enableAicFastBaud(aicFastBaudRate);
+                    if (fast == FastBaudResult::Failed) {
+                        message = QStringLiteral("AIC 高速读取准备失败，未发送 Flash 读取命令");
+                        fastReady = false;
+                    }
+                }
+                if (fastReady) {
                 const QByteArray command = QByteArray("r.b ")
                     + QByteArray::number(startAddress, 16) + ' '
                     + QByteArray::number(static_cast<qulonglong>(byteLength)) + "\r\n";
@@ -471,12 +484,27 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                             break;
                         }
                     }
+                    QString baudWarning;
+                    if (m_aicFastBaudActive) {
+                        const bool transferSucceeded =
+                            !m_stop.load() && readError.isEmpty() && parser.complete();
+                        if (!restoreAicFastBaud(transferSucceeded, aicFastBaudRate)) {
+                            if (m_controller->settings().baudRate != m_baudRateBeforeBurn) {
+                                m_controller->setBaudRate(m_baudRateBeforeBurn);
+                            }
+                            m_aicFastBaudActive = false;
+                            baudWarning = QStringLiteral(
+                                "；警告：AIC 高速恢复未确认，设备端可能仍为高速，请检查或复位");
+                            emit logMessage(QStringLiteral("[Flash] %1").arg(baudWarning));
+                        }
+                    }
                     if (!m_stop.load() && readError.isEmpty() && parser.complete()) {
                         if (output.commit()) {
                             committed = true;
                             ok = true;
                             emitProgress(100);
-                            message = QStringLiteral("Flash 导出完成：%1 字节").arg(byteLength);
+                            message = QStringLiteral("Flash 导出完成：%1 字节%2")
+                                          .arg(byteLength).arg(baudWarning);
                         } else {
                             message = QStringLiteral("保存 Flash 文件失败：%1").arg(output.errorString());
                         }
@@ -488,8 +516,9 @@ void XmodemSession::runFlashRead(QString filePath, quint32 startAddress, quint64
                                   .arg(parser.receivedBytes()).arg(byteLength);
                     }
                     if (message.isEmpty() && !readError.isEmpty()) {
-                        message = readError;
+                        message = readError + baudWarning;
                     }
+                }
                 }
             }
             m_exclusivePort = nullptr;

@@ -160,7 +160,8 @@ XmodemDialog::XmodemDialog(AppConfig *config, QWidget *parent)
     m_flashButton->setObjectName("exportFlashButton");
     m_flashButton->setToolTip(QStringLiteral(
         "自动进入 BOOT 并发送 r.b 8000000 4194304，读取 0x08000000 起 4 MiB，\n"
-        "校验 HEX 地址连续后保存为 .bin。仅适用于支持 r.b 且整片 Flash 为 4 MiB 的设备。"));
+        "校验 HEX 地址连续后保存为 .bin。勾选 AIC 高速且当前为 921600 时会先切速、\n"
+        "读取后恢复；仅适用于支持 r.b 且整片 Flash 为 4 MiB 的设备。"));
     m_stopButton = new QPushButton(QStringLiteral("停止"), this);
     for (QPushButton *button : {m_bootButton, m_startButton, m_transferButton, m_flashButton, m_stopButton}) {
         button->setFixedHeight(28);
@@ -285,7 +286,9 @@ XmodemDialog::XmodemDialog(AppConfig *config, QWidget *parent)
             filePath += QStringLiteral(".bin");
         }
         m_config->setValue(QStringLiteral("flash_export_dir"), QFileInfo(filePath).absolutePath());
-        emit flashExportRequested(filePath, startAddress, byteLength);
+        emit flashExportRequested(filePath, startAddress, byteLength,
+                                  m_aicFastBaudCheck->isChecked(),
+                                  m_aicFastBaudCombo->currentData().toInt());
     });
     connect(m_stopButton, &QPushButton::clicked, this, &XmodemDialog::stopRequested);
     connect(m_historyCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
